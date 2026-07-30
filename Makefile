@@ -34,16 +34,16 @@ GO_LDFLAGS := -ldflags=-linkmode=external
 help:
 	@echo "AgentDock Verify — make targets"
 	@echo ""
-	@echo "  Implemented now (phase 0):"
+	@echo "  Implemented now (phase 0-1):"
 	@echo "    doctor              run environment preflight checks (exit 0 = pass)"
 	@echo "    fmt / vet / tidy    go formatting, vetting, module tidy"
 	@echo "    build               build all commands"
+	@echo "    lint                gofmt check + go vet"
+	@echo "    test / test-race    run the unit tests (race variant)"
+	@echo "    demo-fake           deterministic run: create -> Succeeded, then pause/resume"
 	@echo "    compose-up/down     start/stop local infra (postgres)"
 	@echo ""
 	@echo "  Placeholders (become real in the noted phase):"
-	@echo "    lint                     [phase 1]"
-	@echo "    test / test-race         [phase 1]"
-	@echo "    demo-fake                [phase 1]"
 	@echo "    test-integration         [phase 2]"
 	@echo "    migrate                  [phase 2]"
 	@echo "    test-rebuild-state       [phase 2]"
@@ -90,17 +90,32 @@ clean:
 # They must never silently look like a pass; each names its phase.
 # ---------------------------------------------------------------------------
 
-lint:
-	@echo "lint: not implemented in phase 0 (planned: phase 1)"
+# ---------------------------------------------------------------------------
+# Phase 1 — real targets (deterministic state machine; no db/eino/docker)
+# ---------------------------------------------------------------------------
 
+# lint: single-linter policy for now — gofmt check + go vet. golangci-lint can
+# replace this later without changing the target name.
+lint:
+	@echo "gofmt check..."
+	@test -z "$$(gofmt -l . | tee /dev/stderr)" || (echo "gofmt: files need formatting (run 'make fmt')"; exit 1)
+	@echo "go vet..."
+	@go vet ./...
+	@echo "lint: OK"
+
+# test / test-race run the whole module. GO_LDFLAGS (external linkmode) is
+# applied so packages that link cgo/CLI deps produce a runnable test binary on
+# macOS 26 + Go 1.22 (see docs/status/phase-0.md); it is a no-op elsewhere.
 test:
-	@echo "test: not implemented in phase 0 (planned: phase 1)"
+	@go test $(GO_LDFLAGS) ./...
 
 test-race:
-	@echo "test-race: not implemented in phase 0 (planned: phase 1)"
+	@go test $(GO_LDFLAGS) -race ./...
 
+# demo-fake drives one run create->Succeeded with the Fake Reasoner, printing
+# the plan §10.5 event sequence, then demonstrates pause/resume state recovery.
 demo-fake:
-	@echo "demo-fake: not implemented in phase 0 (planned: phase 1)"
+	@go run $(GO_LDFLAGS) ./cmd/agentdock demo fake
 
 test-integration:
 	@echo "test-integration: not implemented in phase 0 (planned: phase 2)"
