@@ -1,0 +1,28 @@
+# Local environment (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Build output
+/bin/
+*.exe
+*.test
+*.out
+# stray binaries from `go build ./cmd/...` run in the repo root
+/doctor
+/controller
+/worker
+/agentdock
+
+# Go
+vendor/
+
+# Artifacts produced by runs (populated in later phases)
+/artifacts/
+/tmp/
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp

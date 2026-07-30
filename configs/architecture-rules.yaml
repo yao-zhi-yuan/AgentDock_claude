@@ -1,0 +1,39 @@
+# AgentDock Verify — architecture rules (MINIMAL PLACEHOLDER)
+#
+# Phase 0 only FREEZES the shape of this file. No parser, no enforcement, and
+# no verifier reads it yet — the Architecture Verifier that consumes it lands
+# in phase 6 (plan section 15). Treat every value here as illustrative.
+#
+# The intent: express layering constraints for the example Go service so the
+# Architecture Verifier can later reject "single unit test passes but the
+# design was violated" outcomes (e.g. a handler reaching straight into the
+# repository layer, skipping the service layer).
+
+version: v1alpha1
+
+# Named layers, coarse -> fine, matched by import path suffix within the
+# target repository. Ordering encodes the allowed dependency direction:
+# a layer may depend on layers listed after it, never before it.
+layers:
+  - name: handler
+    match:
+      - "internal/handler"
+  - name: service
+    match:
+      - "internal/service"
+  - name: repository
+    match:
+      - "internal/repository"
+
+# Forbidden dependency edges (from -> to). Enforced in phase 6.
+forbidden:
+  - from: handler
+    to: repository
+    reason: "handlers must go through the service layer, not the repository directly"
+
+# Directories the agent is never allowed to touch, regardless of task scope.
+# The Diff Scope Verifier (phase 6) will enforce this alongside allowedPaths.
+protectedPaths:
+  - "go.mod"
+  - "go.sum"
+  - ".github/"

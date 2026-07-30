@@ -1,0 +1,53 @@
+# AgentDock Verify — HarnessSpec example (frozen in phase 0, not yet parsed).
+#
+# This mirrors plan section 7. Phase 0 only FIXES the protocol shape; there is
+# no CRD, no schema validation, and no loader for it yet. It documents the
+# contract a HarnessRun must satisfy so later phases have a stable target.
+#
+# Scenario: the example Go service has a handler that reaches directly into the
+# repository layer (an architecture violation) AND a functional bug. A single
+# unit test alone would not catch the layering violation — that is the whole
+# point of the Architecture Verifier.
+
+apiVersion: agentdock.dev/v1alpha1
+kind: HarnessRun
+metadata:
+  name: fix-handler-layer-violation
+
+target:
+  adapter: eino
+  repository: examples/buggy-go-service
+  revision: main
+
+task:
+  prompt: |
+    修复用户查询接口的错误，并保持项目架构约束。
+    Handler 不得直接访问 Repository，必须经过 Service 层。
+  allowedPaths:
+    - internal/
+    - tests/
+
+runtime:
+  maxRepairRounds: 3
+  timeout: 10m
+  tokenBudget: 30000
+
+sandbox:
+  network: none
+  cpu: 1
+  memory: 512Mi
+  pids: 128
+  commandTimeout: 60s
+
+verification:
+  - type: go-test
+    command: ["go", "test", "./..."]
+  - type: architecture
+    ruleSet: configs/architecture-rules.yaml
+  - type: diff-scope
+
+faults:
+  - type: tool-error
+    tool: repo.search
+    occurrence: 2
+    error: temporary_unavailable

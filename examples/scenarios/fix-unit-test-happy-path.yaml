@@ -1,0 +1,40 @@
+# AgentDock Verify — HarnessSpec example: happy path (frozen in phase 0).
+#
+# See plan section 7 for the protocol. Phase 0 only fixes the shape; nothing
+# parses this yet. This is the simplest scenario: a single functional bug that
+# a unit test catches, no injected faults, expected to pass on the first patch.
+
+apiVersion: agentdock.dev/v1alpha1
+kind: HarnessRun
+metadata:
+  name: fix-unit-test-happy-path
+
+target:
+  adapter: fake            # deterministic reasoner; no model credentials needed
+  repository: examples/buggy-go-service
+  revision: main
+
+task:
+  prompt: |
+    修复导致单元测试失败的功能性缺陷。
+  allowedPaths:
+    - internal/
+
+runtime:
+  maxRepairRounds: 3
+  timeout: 5m
+  tokenBudget: 10000
+
+sandbox:
+  network: none
+  cpu: 1
+  memory: 512Mi
+  pids: 128
+  commandTimeout: 60s
+
+verification:
+  - type: go-test
+    command: ["go", "test", "./..."]
+  - type: diff-scope
+
+faults: []
