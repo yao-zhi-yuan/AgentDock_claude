@@ -1,0 +1,13 @@
+{
+  "Exists": true,
+  "RunID": "golden-run",
+  "ScenarioID": "golden-scenario",
+  "SpecHash": "sha256:golden-spec",
+  "Status": "Succeeded",
+  "Desired": "Running",
+  "PrePauseStatus": "",
+  "CurrentAttempt": 2,
+  "Verified": true,
+  "LastSeq": 8,
+  "FailureReason": ""
+}

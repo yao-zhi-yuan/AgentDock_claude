@@ -20,6 +20,7 @@ func newDemoCmd() *cobra.Command {
 		Short: "Deterministic demos (no model, no database, no docker)",
 	}
 	demo.AddCommand(newDemoFakeCmd())
+	demo.AddCommand(newDemoRecoverCmd())
 	return demo
 }
 

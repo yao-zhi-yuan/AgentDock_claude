@@ -82,10 +82,29 @@ func (s *JSONStore) Append(_ context.Context, runID string, events []domain.Even
 	if err != nil {
 		return nil, err
 	}
-	merged, appended, err := appendToLog(existing, runID, events)
+	merged, appended := appendToLog(existing, runID, events)
+	if err := s.save(runID, merged); err != nil {
+		return nil, err
+	}
+	return appended, nil
+}
+
+// AppendChecked implements Store (CAS) for the file store. The version is the
+// event count; a mismatch returns ErrVersionConflict without writing. The CLI
+// is single-process so contention is rare, but the check keeps JSONStore
+// interchangeable with the other Store implementations.
+func (s *JSONStore) AppendChecked(_ context.Context, runID string, expectedVersion int64, events []domain.Event) ([]domain.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existing, err := s.load(runID)
 	if err != nil {
 		return nil, err
 	}
+	if expectedVersion != AnyVersion && expectedVersion != int64(len(existing)) {
+		return nil, ErrVersionConflict
+	}
+	merged, appended := appendToLog(existing, runID, events)
 	if err := s.save(runID, merged); err != nil {
 		return nil, err
 	}
@@ -97,6 +116,17 @@ func (s *JSONStore) ReadRun(_ context.Context, runID string) ([]domain.Event, er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.load(runID)
+}
+
+// RunVersion implements Store.
+func (s *JSONStore) RunVersion(_ context.Context, runID string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, err := s.load(runID)
+	if err != nil {
+		return 0, err
+	}
+	return int64(len(existing)), nil
 }
 
 // ListRuns implements Store.
@@ -120,8 +150,6 @@ func (s *JSONStore) ListRuns(_ context.Context) ([]string, error) {
 	return ids, nil
 }
 
-// compile-time checks: both implementations satisfy Store.
-var (
-	_ Store = (*InMemoryStore)(nil)
-	_ Store = (*JSONStore)(nil)
-)
+// compile-time check: the file store satisfies the Store interface (the
+// InMemoryStore / FullStore assertions live in store.go).
+var _ Store = (*JSONStore)(nil)

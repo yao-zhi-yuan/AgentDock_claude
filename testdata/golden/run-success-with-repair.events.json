@@ -1,0 +1,66 @@
+[
+  {
+    "run_id": "golden-run",
+    "seq": 1,
+    "event_type": "RunCreated",
+    "payload": { "scenario_id": "golden-scenario", "spec_hash": "sha256:golden-spec" },
+    "idempotency_key": "golden-run/create",
+    "created_at": "2026-07-30T00:00:01Z"
+  },
+  {
+    "run_id": "golden-run",
+    "seq": 2,
+    "event_type": "AttemptStarted",
+    "payload": { "attempt_number": 1 },
+    "idempotency_key": "golden-run/a1/StartAttempt",
+    "created_at": "2026-07-30T00:00:02Z"
+  },
+  {
+    "run_id": "golden-run",
+    "seq": 3,
+    "event_type": "ReasoningCompleted",
+    "payload": { "reasoning_summary": "analysed the repository and proposed a patch" },
+    "idempotency_key": "golden-run/a1/Reason",
+    "created_at": "2026-07-30T00:00:03Z"
+  },
+  {
+    "run_id": "golden-run",
+    "seq": 4,
+    "event_type": "VerificationFailed",
+    "payload": { "reason": "architecture rule violated: handler imports repository" },
+    "idempotency_key": "golden-run/a1/Verify",
+    "created_at": "2026-07-30T00:00:04Z"
+  },
+  {
+    "run_id": "golden-run",
+    "seq": 5,
+    "event_type": "AttemptStarted",
+    "payload": { "attempt_number": 2 },
+    "idempotency_key": "golden-run/a2/StartAttempt",
+    "created_at": "2026-07-30T00:00:05Z"
+  },
+  {
+    "run_id": "golden-run",
+    "seq": 6,
+    "event_type": "ReasoningCompleted",
+    "payload": { "reasoning_summary": "moved the query behind the service layer" },
+    "idempotency_key": "golden-run/a2/Reason",
+    "created_at": "2026-07-30T00:00:06Z"
+  },
+  {
+    "run_id": "golden-run",
+    "seq": 7,
+    "event_type": "VerificationPassed",
+    "payload": {},
+    "idempotency_key": "golden-run/a2/Verify",
+    "created_at": "2026-07-30T00:00:07Z"
+  },
+  {
+    "run_id": "golden-run",
+    "seq": 8,
+    "event_type": "RunSucceeded",
+    "payload": {},
+    "idempotency_key": "golden-run/a2/Complete",
+    "created_at": "2026-07-30T00:00:08Z"
+  }
+]

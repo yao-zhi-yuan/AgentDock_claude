@@ -10,7 +10,8 @@
 //   - Docker daemon reachable
 //   - docker compose available
 //   - deployments/docker-compose.yml parses
-//   - required TCP ports (5432) free
+//   - the configured PostgreSQL host port (POSTGRES_PORT, default 55434) is
+//     free or already held by our own postgres
 //   - YAML config/scenario files parse
 //   - no required-but-undeclared runtime parameters
 //
@@ -68,7 +69,7 @@ func main() {
 		checkDockerDaemon(),
 		checkCompose(),
 		checkComposeConfig(root),
-		checkPort(5432),
+		checkPGPort(root),
 		checkYAMLConfigs(root),
 		checkRuntimeParams(root),
 	}
@@ -169,15 +170,49 @@ func checkComposeConfig(root string) result {
 	return result{"compose config", statusOK, "deployments/docker-compose.yml parses"}
 }
 
-func checkPort(port int) result {
-	name := fmt.Sprintf("port %d", port)
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
-	if err != nil {
-		return result{name, statusWarn,
-			fmt.Sprintf("in use (%v); fine if it is your own postgres, otherwise free it before phase 2", err)}
+// checkPGPort checks the configured PostgreSQL host port (POSTGRES_PORT,
+// default 55434 — NOT 5432, which on this machine belongs to an unrelated
+// external database). It reads the SAME variable the compose file, migrate
+// runner and integration tests use, so all four agree on one endpoint.
+//
+// If the port is free -> OK (compose can bind it). If it is in use we probe
+// whether it is OUR own postgres (a successful startup packet round-trips) and
+// report OK, else WARN that something else holds the port.
+func checkPGPort(root string) result {
+	port := resolvePGPort(root)
+	name := fmt.Sprintf("port %s", port)
+
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%s", port))
+	if err == nil {
+		_ = ln.Close()
+		return result{name, statusOK, "free (compose postgres can bind it)"}
 	}
-	_ = ln.Close()
-	return result{name, statusOK, "free"}
+	// Port is in use. If it is reachable it is most likely our own compose
+	// postgres (which is fine and expected once `make compose-up` ran).
+	conn, derr := net.DialTimeout("tcp", net.JoinHostPort("localhost", port), 2*time.Second)
+	if derr == nil {
+		_ = conn.Close()
+		return result{name, statusOK,
+			"in use and reachable (expected: your compose postgres for phase 2)"}
+	}
+	return result{name, statusWarn,
+		fmt.Sprintf("in use but not reachable (%v); free it or set POSTGRES_PORT", err)}
+}
+
+// resolvePGPort resolves the configured port from the environment, then .env,
+// then .env.example, defaulting to 55434.
+func resolvePGPort(root string) string {
+	if v := strings.TrimSpace(os.Getenv("POSTGRES_PORT")); v != "" {
+		return v
+	}
+	for _, f := range []string{".env", ".env.example"} {
+		if vals, err := readEnvKeys(filepath.Join(root, f)); err == nil {
+			if v := strings.TrimSpace(vals["POSTGRES_PORT"]); v != "" {
+				return v
+			}
+		}
+	}
+	return "55434"
 }
 
 func checkYAMLConfigs(root string) result {

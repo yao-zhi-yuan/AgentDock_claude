@@ -13,6 +13,14 @@ COMPOSE := docker compose -f deployments/docker-compose.yml
 # Postgres service name inside the compose file.
 PG_SERVICE := postgres
 
+# Default host port / DSN for the local dev+test database. This machine already
+# runs OTHER, unrelated postgres instances (system postgres on 5432, sibling
+# project containers on 55432/55433), so we default to 55434 and keep a
+# dedicated compose project (see deployments/docker-compose.yml). Override by
+# exporting POSTGRES_PORT / DATABASE_URL, or by sourcing your .env.
+POSTGRES_PORT ?= 55434
+DATABASE_URL ?= postgres://agentdock:agentdock_local_dev@localhost:$(POSTGRES_PORT)/agentdock?sslmode=disable
+
 # Link flags. On macOS 26+ the Go 1.22 internal linker emits Mach-O binaries
 # without an LC_UUID load command, which the current dyld rejects at run time
 # ("missing LC_UUID load command", Abort trap: 6). Forcing the external system
@@ -23,7 +31,7 @@ GO_LDFLAGS := -ldflags=-linkmode=external
 .PHONY: help doctor build fmt vet tidy \
         lint test test-race test-integration test-chaos \
         security-test e2e-recorded e2e-replay e2e-chaos e2e-live \
-        migrate demo-fake demo-eino-recorded \
+        migrate migrate-down demo-fake demo-eino-recorded demo-recover \
         test-rebuild-state test-chaos-worker-kill sandbox-security-test \
         compose-up compose-down clean
 
@@ -34,19 +42,21 @@ GO_LDFLAGS := -ldflags=-linkmode=external
 help:
 	@echo "AgentDock Verify — make targets"
 	@echo ""
-	@echo "  Implemented now (phase 0-1):"
+	@echo "  Implemented now (phase 0-2):"
 	@echo "    doctor              run environment preflight checks (exit 0 = pass)"
 	@echo "    fmt / vet / tidy    go formatting, vetting, module tidy"
 	@echo "    build               build all commands"
 	@echo "    lint                gofmt check + go vet"
 	@echo "    test / test-race    run the unit tests (race variant)"
 	@echo "    demo-fake           deterministic run: create -> Succeeded, then pause/resume"
-	@echo "    compose-up/down     start/stop local infra (postgres)"
+	@echo "    compose-up/down     start/stop local infra (postgres, isolated port 55434)"
+	@echo "    migrate             apply SQL schema to the compose postgres (phase 2)"
+	@echo "    migrate-down        drop the schema (phase 2)"
+	@echo "    test-integration    postgres event store + reconciliation tests (phase 2)"
+	@echo "    test-rebuild-state  rebuild reduced state from the event log (phase 2)"
+	@echo "    demo-recover        crash/restart recovery demo over postgres (phase 2)"
 	@echo ""
 	@echo "  Placeholders (become real in the noted phase):"
-	@echo "    test-integration         [phase 2]"
-	@echo "    migrate                  [phase 2]"
-	@echo "    test-rebuild-state       [phase 2]"
 	@echo "    test-chaos               [phase 3]"
 	@echo "    test-chaos-worker-kill   [phase 3]"
 	@echo "    sandbox-security-test    [phase 4]"
@@ -118,13 +128,32 @@ demo-fake:
 	@go run $(GO_LDFLAGS) ./cmd/agentdock demo fake
 
 test-integration:
-	@echo "test-integration: not implemented in phase 0 (planned: phase 2)"
+	@echo "test-integration: postgres event store + reconciliation (phase 2)"
+	@echo "using DATABASE_URL=$(DATABASE_URL)"
+	@DATABASE_URL="$(DATABASE_URL)" go test $(GO_LDFLAGS) -tags=integration ./internal/store/... ./internal/controller/...
 
+# migrate applies the SQL schema (phase 2). Idempotent: safe to run repeatedly.
+# It targets the DATABASE_URL above (the isolated compose postgres), NOT 5432.
 migrate:
-	@echo "migrate: not implemented in phase 0 (planned: phase 2)"
+	@DATABASE_URL="$(DATABASE_URL)" go run $(GO_LDFLAGS) ./cmd/migrate
 
+migrate-down:
+	@DATABASE_URL="$(DATABASE_URL)" go run $(GO_LDFLAGS) ./cmd/migrate --down
+
+# test-rebuild-state proves the reduced state is rebuilt purely from the event
+# log — both from the golden trace (no DB needed) and, with a live compose
+# postgres, from a round-tripped 1000-event log (integration tag).
 test-rebuild-state:
-	@echo "test-rebuild-state: not implemented in phase 0 (planned: phase 2)"
+	@echo "test-rebuild-state: golden-trace + event-log rebuild (phase 2)"
+	@go test $(GO_LDFLAGS) ./internal/store/... -run 'TestGoldenTrace|TestInMemoryConformance/ThousandEventRebuildConsistent' -v
+	@echo "test-rebuild-state (integration, needs compose postgres):"
+	@DATABASE_URL="$(DATABASE_URL)" go test $(GO_LDFLAGS) -tags=integration ./internal/store/... -run 'TestPostgres.*Rebuild|TestPostgresConformance/Thousand' -v
+
+# demo-recover is the phase-2 human demo (plan §11.6): create a run, advance to a
+# mid state, drop the in-process controller/cache, restart, resume from the DB,
+# and show the event-log seq is contiguous. Needs a live compose postgres.
+demo-recover:
+	@DATABASE_URL="$(DATABASE_URL)" go run $(GO_LDFLAGS) ./cmd/agentdock demo recover --store-postgres
 
 test-chaos:
 	@echo "test-chaos: not implemented in phase 0 (planned: phase 3)"
