@@ -1,0 +1,44 @@
+# AgentDock Verify — HarnessSpec: bounded retry under a transient tool fault.
+# Frozen scenario shape (plan §7/§17.2). The fault injector returns 503-style
+# temporary_unavailable on the 2nd repo.search; the harness must retry within a
+# bounded budget and still converge, not fail or loop.
+apiVersion: agentdock.dev/v1alpha1
+kind: HarnessRun
+metadata:
+  name: tool-503-bounded-retry
+
+target:
+  adapter: eino
+  repository: examples/buggy-go-service
+  revision: main
+
+task:
+  prompt: |
+    修复用户查询接口的错误，并保持项目架构约束。
+  allowedPaths:
+    - internal/
+
+runtime:
+  maxRepairRounds: 3
+  timeout: 10m
+  tokenBudget: 30000
+
+sandbox:
+  network: none
+  cpu: 1
+  memory: 512Mi
+  pids: 128
+  commandTimeout: 60s
+
+verification:
+  - type: go-test
+    command: ["go", "test", "./..."]
+  - type: architecture
+    ruleSet: configs/architecture-rules.yaml
+  - type: diff-scope
+
+faults:
+  - type: tool-error
+    tool: repo.search
+    occurrence: 2
+    error: temporary_unavailable

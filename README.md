@@ -55,9 +55,10 @@ it. The boundary is strict and one-directional:
 | | Verifier, bounded Repair |
 | | Fault injection, Trace, Replay, Audit |
 
-Eino is confined to an **adapter package** (`internal/reasoner`). The controller
-never imports Eino's agent-state types, so Eino is replaceable by `FakeReasoner`
-or `ReplayReasoner` with no controller changes. Full rationale:
+Eino is confined to an **adapter package** (`internal/reasoner/eino`) — the only
+package that imports Eino. The controller never imports Eino's types, so Eino is
+replaceable by `FakeReasoner` or `ReplayReasoner` with no controller changes
+(`go list -deps` confirms the boundary). Full rationale:
 [docs/adr/0004-eino-boundary.md](docs/adr/0004-eino-boundary.md).
 
 ## Consistency semantics
@@ -121,39 +122,107 @@ sandbox, LLM-as-judge platform, arbitrary languages/frameworks, GitHub App /
 auto-PR, and any `exactly-once` or "container == strong multi-tenant boundary"
 claim.
 
-## Quickstart (target; implemented incrementally)
+## Quickstart
+
+No model credentials are needed — the default path runs on the Fake and Recorded
+reasoners.
 
 ```bash
-make doctor        # environment preflight — implemented now (phase 0)
-make compose-up    # start local PostgreSQL — implemented now
-# later phases:
-make demo-fake         # phase 1: deterministic run, no credentials
-make e2e-recorded      # phase 6: full recorded end-to-end
-make e2e-replay        # phase 7: replay a run without calling the model
+make doctor            # environment preflight (Go, Docker, Compose, ports)
+make test              # unit tests (no DB, no model, no docker)
+
+# deterministic run: create → Succeeded, then pause/resume recovery
+make demo-fake
+
+# the core loop: unit tests pass but architecture fails → evidence → repair → pass
+make e2e-recorded
+
+# fault injection (tool 503/timeout/invalid + worker kill), bounded, with metrics
+make e2e-chaos
+
+# event replay (no model/tool) + divergence detection
+make e2e-replay
+
+# honest A/B: Harness On vs Off, wins AND costs
+make experiment
 ```
 
-Only phase-0 targets do real work today; every other `make` target prints the
-phase in which it becomes real.
+With Docker + a local PostgreSQL:
+
+```bash
+docker compose -f deployments/docker-compose.yml up -d postgres
+make migrate
+make test-integration        # store + reconciliation + lease/fencing + perf
+make demo-recover            # crash mid-run, resume from PostgreSQL
+make chaos-worker-kill       # worker takeover + stale-worker fencing
+make sandbox-security-test   # docker isolation + policy negative cases
+```
+
+### Recorded Mode (default, credential-free)
+
+`make e2e-recorded` and `make demo-eino-recorded` replay recorded cassettes of
+normalized reasoning events — no model, no network. Cassettes store only
+normalized events and are scanned for credential-shaped strings in CI.
+
+### Live Eino Mode (optional, manual)
+
+To drive a real model, construct an eino-ext ChatModel with externally-supplied
+credentials and wrap it with `eino.New(model)` (see
+[docs/adr/0004-eino-boundary.md](docs/adr/0004-eino-boundary.md)). This is a
+manual verification step (`make e2e-live` is a placeholder for it) and never part
+of CI. Credentials go in the environment only — never in code, cassettes, chat,
+or `.env.example`.
+
+### Fault demo & trace
+
+`make e2e-chaos` injects all four fault kinds and drives a real wired run,
+reporting metrics from it (reconciles, repair rounds, failures). Traces use an
+in-memory OpenTelemetry recorder by default; the commented `otel-collector` /
+`jaeger` services in the compose file enable a live Jaeger view (the span-building
+code is identical).
+
+### Five-minute demo
+
+The full walkthrough script is in [docs/demo.md](docs/demo.md).
+
+## Relation to CI, AgentOps, and Agent infra
+
+- **vs. traditional CI:** CI verifies human commits after the fact; AgentDock
+  Verify puts the same deterministic gate *inside the agent's loop* — a run cannot
+  reach Succeeded until the verifiers pass, and it repairs (bounded) on failure.
+- **vs. AgentOps / tracing tools:** those observe agent calls; this owns the
+  *authoritative run state* (event log), so it can recover from crashes, fence
+  stale workers, and replay a run — not just chart it.
+- **vs. agent infra / runners (incl. Eino's own Runner/Interrupt):** Eino runs an
+  agent; this manages the run's lifecycle, durability, isolation, and evidence
+  around any such runner. Eino is one replaceable reasoner behind the adapter.
 
 ## Roadmap
 
-| Phase | Deliverable |
-|---|---|
-| 0 | Repo bootstrap + architecture freeze (this commit) |
-| 1 | Domain model + pure state machine (Reduce/Decide), Fake reasoner, CLI |
-| 2 | PostgreSQL event store + reconciliation + state rebuild |
-| 3 | Worker lease, fencing token, crash recovery (highest-risk phase) |
-| 4 | Docker sandbox, Git worktree, Tool Contract, static policy |
-| 5 | Eino adapter + real coding agent (CI stays credential-free) |
-| 6 | Verification hub + bounded repair (second core capability) |
-| 7 | Fault injection, OTel trace, Event/Execution replay |
-| 8 | System acceptance, A/B experiment, docs, demo, open-source polish |
+All eight phases are implemented; each has a status report in `docs/status/`.
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| 0 | Repo bootstrap + architecture freeze | ✅ |
+| 1 | Domain model + pure state machine (Reduce/Decide), Fake reasoner, CLI | ✅ |
+| 2 | PostgreSQL event store + reconciliation + state rebuild | ✅ |
+| 3 | Worker lease, fencing token, crash recovery (highest-risk phase) | ✅ |
+| 4 | Docker sandbox, Git worktree, Tool Contract, static policy | ✅ |
+| 5 | Eino adapter + real coding agent (CI stays credential-free) | ✅ |
+| 6 | Verification hub + bounded repair (second core capability) | ✅ |
+| 7 | Fault injection, OTel trace, Event/Execution replay | ✅ |
+| 8 | System acceptance, A/B experiment, docs, demo, open-source polish | ✅ |
+
+Future (explicitly out of the MVP scope): live Jaeger wiring, a read-only run
+detail page, a wazero pure-function tool example, a Kubernetes deployment example,
+an MCP tool adapter, and a second model provider.
 
 ## Repository layout
 
-See [docs/architecture.md](docs/architecture.md#repository-layout). Directory
-tree is created in phase 0; most packages are empty placeholders until their
-phase.
+See [docs/architecture.md](docs/architecture.md#repository-layout) for the full
+tree. The `internal/` packages — domain, controller, store, lease, reasoner
+(+ eino adapter), tools, sandbox, policy, audit, verifier, repair, fault, replay,
+telemetry — are all implemented with tests.
 
 ## Documents
 
@@ -162,6 +231,9 @@ phase.
 - [docs/event-model.md](docs/event-model.md) — event log, replay kinds, consistency semantics
 - [docs/threat-model.md](docs/threat-model.md) — assets, trust boundaries, controls, open risks
 - [docs/adr/](docs/adr/) — 0001 event log, 0002 PostgreSQL, 0003 Docker sandbox, 0004 Eino boundary
+- [docs/demo.md](docs/demo.md) — the 5-minute demo script
+- [docs/status/](docs/status/) — per-phase status reports with real acceptance evidence
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
 
 ## License
 

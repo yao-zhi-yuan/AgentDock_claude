@@ -33,7 +33,7 @@ GO_LDFLAGS := -ldflags=-linkmode=external
         security-test e2e-recorded e2e-replay e2e-chaos e2e-live \
         migrate migrate-down demo-fake demo-eino-recorded demo-recover \
         test-rebuild-state test-chaos-worker-kill chaos-worker-kill demo-takeover \
-        sandbox-security-test demo-sandbox compose-up compose-down clean
+        sandbox-security-test demo-sandbox experiment compose-up compose-down clean
 
 # ---------------------------------------------------------------------------
 # Help
@@ -201,7 +201,14 @@ e2e-replay:
 	@go run $(GO_LDFLAGS) ./cmd/agentdock e2e replay
 
 security-test:
-	@echo "security-test: not implemented in phase 0 (planned: phase 8)"
+	@echo "security-test: policy/traversal + redaction + sandbox isolation (phase 8)"
+	@go test $(GO_LDFLAGS) ./internal/policy/... ./internal/telemetry/...
+	@go test $(GO_LDFLAGS) -run 'Redact|Traversal|Symlink|Fenced|NoCredentials' ./internal/...
+	@echo "security-test: (sandbox isolation is under sandbox-security-test, needs docker)"
+	@echo "security-test: OK"
+
+experiment:
+	@go run $(GO_LDFLAGS) ./cmd/agentdock experiment ab
 
 e2e-live:
 	@echo "e2e-live: not implemented in phase 0 (planned: phase 8, optional; needs model creds)"

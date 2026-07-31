@@ -1,0 +1,42 @@
+# AgentDock Verify — HarnessSpec: worker kill and lease takeover recovery.
+# A worker is killed mid-run (reconcile step 3); after the lease TTL a second
+# worker takes over with a strictly higher fencing token, the stale worker is
+# fenced out, and the run still converges to a terminal state.
+apiVersion: agentdock.dev/v1alpha1
+kind: HarnessRun
+metadata:
+  name: worker-kill-recovery
+
+target:
+  adapter: eino
+  repository: examples/buggy-go-service
+  revision: main
+
+task:
+  prompt: |
+    修复用户查询接口的错误，并保持项目架构约束。
+  allowedPaths:
+    - internal/
+
+runtime:
+  maxRepairRounds: 3
+  timeout: 10m
+  tokenBudget: 30000
+
+sandbox:
+  network: none
+  cpu: 1
+  memory: 512Mi
+  pids: 128
+  commandTimeout: 60s
+
+verification:
+  - type: go-test
+    command: ["go", "test", "./..."]
+  - type: architecture
+    ruleSet: configs/architecture-rules.yaml
+  - type: diff-scope
+
+faults:
+  - type: worker-kill
+    occurrence: 3

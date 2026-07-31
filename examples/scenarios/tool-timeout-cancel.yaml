@@ -1,0 +1,41 @@
+# AgentDock Verify — HarnessSpec: tool timeout triggers cancellation.
+# The repo.test tool times out on its 1st call; the sandbox must kill the command
+# at the deadline and the harness must surface a distinct timeout failure type,
+# not hang.
+apiVersion: agentdock.dev/v1alpha1
+kind: HarnessRun
+metadata:
+  name: tool-timeout-cancel
+
+target:
+  adapter: eino
+  repository: examples/buggy-go-service
+  revision: main
+
+task:
+  prompt: |
+    修复用户查询接口的错误，并保持项目架构约束。
+  allowedPaths:
+    - internal/
+
+runtime:
+  maxRepairRounds: 3
+  timeout: 10m
+  tokenBudget: 30000
+
+sandbox:
+  network: none
+  cpu: 1
+  memory: 512Mi
+  pids: 128
+  commandTimeout: 5s
+
+verification:
+  - type: go-test
+    command: ["go", "test", "./..."]
+  - type: diff-scope
+
+faults:
+  - type: tool-timeout
+    tool: repo.test
+    occurrence: 1
