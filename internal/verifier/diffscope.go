@@ -34,7 +34,7 @@ func (d *DiffScopeVerifier) Verify(_ context.Context, in Input) Result {
 	pol := policy.Policy{AllowedPaths: in.AllowedPaths}
 
 	current := map[string]string{}
-	_ = filepath.WalkDir(in.WorkspaceDir, func(p string, de os.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(in.WorkspaceDir, func(p string, de os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -58,6 +58,17 @@ func (d *DiffScopeVerifier) Verify(_ context.Context, in Input) Result {
 		current[rel] = hex.EncodeToString(sum[:])
 		return nil
 	})
+	if walkErr != nil {
+		// Could not enumerate the tree — a verifier error, not a pass (plan §15.5):
+		// an unscanned out-of-scope file must never be silently allowed.
+		res.Passed = false
+		res.Err = walkErr
+		res.Evidence = append(res.Evidence, Evidence{
+			Code: "scope.walk_error", Severity: SeverityError,
+			Actual: walkErr.Error(), RemediationHint: "workspace could not be scanned",
+		})
+		return res
+	}
 
 	// A file is "changed" if it is new or its digest differs from the baseline.
 	for rel, dig := range current {

@@ -57,7 +57,7 @@ func (a *ArchitectureVerifier) Verify(_ context.Context, in Input) Result {
 	res := Result{Verifier: a.Name(), Blocking: true, Passed: true}
 
 	var goFiles []string
-	_ = filepath.WalkDir(in.WorkspaceDir, func(p string, d os.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(in.WorkspaceDir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -73,6 +73,17 @@ func (a *ArchitectureVerifier) Verify(_ context.Context, in Input) Result {
 		}
 		return nil
 	})
+	if walkErr != nil {
+		// The verifier could not inspect the tree: this is a verifier ERROR, not a
+		// pass (plan §15.5). Never silently judge a tree we could not read as clean.
+		res.Passed = false
+		res.Err = walkErr
+		res.Evidence = append(res.Evidence, Evidence{
+			Code: "arch.walk_error", Severity: SeverityError,
+			Actual: walkErr.Error(), RemediationHint: "workspace could not be scanned",
+		})
+		return res
+	}
 
 	fset := token.NewFileSet()
 	for _, f := range goFiles {
@@ -94,7 +105,7 @@ func (a *ArchitectureVerifier) Verify(_ context.Context, in Input) Result {
 		for _, imp := range astFile.Imports {
 			ipath := strings.Trim(imp.Path.Value, `"`)
 			for _, rule := range a.rules {
-				if strings.Contains(fromPath, rule.FromContains) && strings.Contains(ipath, rule.ToContains) {
+				if pathHasSegment(fromPath, rule.FromContains) && pathHasSegment(ipath, rule.ToContains) {
 					res.Passed = false
 					res.Evidence = append(res.Evidence, Evidence{
 						Code:            "arch." + rule.Name,
@@ -112,3 +123,21 @@ func (a *ArchitectureVerifier) Verify(_ context.Context, in Input) Result {
 }
 
 var _ Verifier = (*ArchitectureVerifier)(nil)
+
+// pathHasSegment reports whether a slash path contains the rule token as a WHOLE
+// path segment, so a rule token "/repository" matches ".../internal/repository"
+// and ".../repository/x" but NOT ".../repository-utils" or ".../myrepository"
+// (which raw substring matching would wrongly flag). The leading slash in a rule
+// token is stripped; matching is on segment equality.
+func pathHasSegment(path, token string) bool {
+	seg := strings.Trim(token, "/")
+	if seg == "" {
+		return false
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == seg {
+			return true
+		}
+	}
+	return false
+}

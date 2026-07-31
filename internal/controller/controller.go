@@ -42,13 +42,50 @@ type Controller struct {
 	reasoner     reasoner.Reasoner
 	allowedTools map[string]struct{}
 	clock        Clock
+	verify       VerifyFn
+	maxRepair    int
 }
+
+// Verdict is the outcome of running the verification hub for a run/attempt. It is
+// the seam between the controller and internal/verifier, so the controller does
+// not hard-depend on the verifier package's concrete types (and tests can inject
+// a fake). Passed is the aggregate result; Digest/Version bind the verdict to the
+// exact tree and verifier set that produced it (plan §3.5); Detail is a compact
+// reason recorded on the event.
+type Verdict struct {
+	Passed  bool
+	Digest  string
+	Version string
+	Detail  string
+}
+
+// VerifyFn runs the real verification hub for a run's current attempt and returns
+// a Verdict. It is injected via WithVerifier; when nil, the controller falls back
+// to the phase-1 always-pass stub (used by the pure state-machine demos that have
+// no workspace). Only this function's result — never the reasoner — can produce a
+// VerificationPassed/Failed event, which is how "done is decided by the verifier"
+// is enforced on the real path (plan §15.3).
+type VerifyFn func(ctx context.Context, st domain.State) Verdict
 
 // Option configures a Controller.
 type Option func(*Controller)
 
 // WithClock injects a timestamp source (default: none, events carry no time).
 func WithClock(c Clock) Option { return func(ct *Controller) { ct.clock = c } }
+
+// WithVerifier injects the real verification hub seam. Without it, CmdVerify uses
+// the deterministic pass stub (state-machine demos with no workspace).
+func WithVerifier(fn VerifyFn) Option { return func(ct *Controller) { ct.verify = fn } }
+
+// WithMaxRepair sets the bounded-repair cap enforced on the reconcile path
+// (plan §15.2 default 3). Zero keeps the default.
+func WithMaxRepair(n int) Option {
+	return func(ct *Controller) {
+		if n > 0 {
+			ct.maxRepair = n
+		}
+	}
+}
 
 // WithAllowedTools overrides the default tool allowlist.
 func WithAllowedTools(tools []string) Option {
@@ -63,6 +100,7 @@ func New(st store.Store, rs reasoner.Reasoner, opts ...Option) *Controller {
 		store:        st,
 		reasoner:     rs,
 		allowedTools: toSet(DefaultAllowedTools),
+		maxRepair:    3,
 	}
 	for _, o := range opts {
 		o(c)
@@ -243,13 +281,40 @@ func (c *Controller) execute(ctx context.Context, st domain.State, cmd domain.Co
 		}, nil
 
 	case domain.CmdVerify:
-		// Phase 1 verification is a deterministic stub that passes. Real,
-		// evidence-backed verifiers arrive in phase 6 (plan §15); only a
-		// Verifier worker may emit this event (integrity rule).
+		// "Done is decided by the verifier" (plan §15.3): if a real verification
+		// hub is injected, its verdict — not the reasoner — decides pass/fail, and
+		// the emitted event is bound to the workspace digest and verifier version
+		// (plan §3.5). Without an injected verifier (pure state-machine demos with
+		// no workspace) we fall back to the deterministic pass stub.
+		if c.verify != nil {
+			v := c.verify(ctx, st)
+			if v.Passed {
+				return domain.Event{
+					Type:    domain.EventVerificationPassed,
+					Payload: domain.Payload{WorkspaceDigest: v.Digest, VerifierVersion: v.Version},
+				}, nil
+			}
+			return domain.Event{
+				Type: domain.EventVerificationFailed,
+				Payload: domain.Payload{
+					Reason:          v.Detail,
+					WorkspaceDigest: v.Digest,
+					VerifierVersion: v.Version,
+				},
+			}, nil
+		}
 		return domain.Event{Type: domain.EventVerificationPassed}, nil
 
 	case domain.CmdComplete:
 		return domain.Event{Type: domain.EventRunSucceeded}, nil
+
+	case domain.CmdFail:
+		// Bounded-repair budget exhausted (plan §15.2/§15.5): the run terminates
+		// as Failed rather than repairing forever.
+		return domain.Event{
+			Type:    domain.EventRunFailed,
+			Payload: domain.Payload{Reason: "bounded repair exhausted after maximum rounds"},
+		}, nil
 
 	default:
 		return domain.Event{}, fmt.Errorf("controller: no executor for command %s", cmd.Kind)

@@ -58,6 +58,14 @@ type Payload struct {
 
 	// VerificationFailed / RunFailed
 	Reason string `json:"reason,omitempty"`
+
+	// VerificationPassed / VerificationFailed binding (plan §3.5): a verification
+	// verdict is tied to the exact tree it ran against and the verifier version,
+	// so a later code change (new digest) means the old verdict no longer matches
+	// the current attempt. The reducer does not branch on these — they exist so
+	// the authoritative log carries the evidence binding for audit/replay.
+	WorkspaceDigest string `json:"workspace_digest,omitempty"`
+	VerifierVersion string `json:"verifier_version,omitempty"`
 }
 
 // Event is one durable fact in a run's log (plan §6.2). Seq is a per-run gapless

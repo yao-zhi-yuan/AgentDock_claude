@@ -17,7 +17,16 @@ const (
 	CmdReason       CommandKind = "Reason"
 	CmdVerify       CommandKind = "Verify"
 	CmdComplete     CommandKind = "Complete"
+	// CmdFail terminates a run that has exhausted its bounded-repair budget
+	// (plan §15.2/§15.5): the reconcile loop turns it into a RunFailed event.
+	CmdFail CommandKind = "Fail"
 )
+
+// MaxRepairRounds is the default bound on repair attempts on the authoritative
+// reconcile path (plan §15.2 default 3). A run makes an initial attempt plus at
+// most this many repair attempts; beyond that Decide returns CmdFail. It is a
+// domain constant (not injected) so Decide stays a pure function of State.
+const MaxRepairRounds = 3
 
 // Command is the decider's output: the one action to perform next, plus the
 // stable action_id it must be recorded under. For a given logical action the
@@ -65,7 +74,14 @@ func Decide(s State) Command {
 		}
 		return command(CmdVerify, s.RunID, s.CurrentAttempt)
 	case StateRepairing:
-		// Start the next attempt (bounded-repair policy is added in phase 6).
+		// Bounded repair (plan §15.2): a run gets at most MaxRepairRounds repair
+		// attempts. CurrentAttempt counts attempts (1 = the first, pre-repair
+		// attempt); once it exceeds 1+MaxRepairRounds the run must stop instead of
+		// looping forever. This makes "stuck" an explicit terminal outcome on the
+		// authoritative reconcile path, not just a policy in an isolated package.
+		if s.CurrentAttempt > MaxRepairRounds {
+			return command(CmdFail, s.RunID, s.CurrentAttempt)
+		}
 		return command(CmdStartAttempt, s.RunID, s.CurrentAttempt+1)
 	default:
 		// Provisioning / Acting / WaitingApproval are driven by phase 2+ workers;

@@ -105,11 +105,60 @@ run outcome: Succeeded (decided by verifier evidence, not agent self-report)
 
 ## Gate 6 checklist (§15.7)
 
-- [x] "Done" decided only by the verifier (domain integrity chain + hub)
-- [x] Repair loop has an explicit upper bound (3, with WaitingApproval escalation)
-- [x] Evidence bound to code digest (WorkspaceDigest + VerifierVersion on every item)
+- [x] "Done" decided only by the verifier — **wired into the reconcile path**:
+  `controller.CmdVerify` calls the injected verification hub (`NewHubVerifier`)
+  and emits `VerificationPassed`/`Failed` from its report, never from the reasoner
+  (`TestReconcileFailingVerifierNeverSucceedsAndTerminates`,
+  `TestReasonerCannotForceSuccessWhenVerifierFails`, and the wired-controller
+  section of `make e2e-recorded`)
+- [x] Repair loop has an explicit upper bound — **enforced in the state machine**:
+  `domain.Decide` returns `CmdFail` once `CurrentAttempt > MaxRepairRounds`
+  (`TestDecideBoundsRepair`), so a persistently-failing verifier terminates as
+  Failed instead of looping
+- [x] Evidence bound to code digest — `VerificationPassed/Failed` events carry
+  `workspace_digest` + `verifier_version`
+  (`TestReconcilePassingVerifierBindsEvidenceAndSucceeds`)
 - [x] At least one "tests pass but architecture fails" demo (`make e2e-recorded`)
 - [x] No regression: phases 1-5 acceptance still pass
+
+## Independent review resolution
+
+An independent read-only review found that the phase-6 verifier/repair code, while
+correct in isolation, was **not wired into the authoritative reconcile path** — a
+Critical gap (a run could reach Succeeded via a hardcoded stub without any real
+verifier). Resolution (all re-verified green):
+
+- **[Critical] Verification hub not on the run path.** Fixed: added a `VerifyFn`
+  seam to the controller (`WithVerifier`) and `NewHubVerifier` adapting a
+  `verifier.Plan`; `CmdVerify` now runs the real hub and emits Passed/Failed from
+  its verdict. `make e2e-recorded` now also drives a run through the **wired
+  controller** (`[controller] wired run reached: Succeeded (verifier-decided)`).
+- **[High] `Verified` not bound to evidence.** Fixed: `VerificationPassed/Failed`
+  payloads carry `workspace_digest` + `verifier_version`; a new tree yields a new
+  digest, so an old verdict no longer matches the current attempt.
+- **[High] Repair not bounded on the run path.** Fixed: `domain.Decide` bounds
+  repair with `MaxRepairRounds` and emits `CmdFail` → `RunFailed` when exhausted.
+- **[High] "only a verifier worker may pass" was convention-only.** The controller
+  now emits `VerificationPassed` strictly from the injected hub's verdict, never
+  from the reasoner; the reasoner interface has no path to the store. (A durable
+  actor-role check on the event is noted as future hardening; the seam makes the
+  reasoner structurally unable to pass.)
+- **[Medium] Static verifiers false-passed on I/O error.** Fixed: architecture &
+  diff-scope now return a verifier error (`arch.walk_error` / `scope.walk_error`),
+  never a silent clean, on an unscannable tree (`TestArchitectureWalkErrorIsNotPass`,
+  `TestDiffScopeWalkErrorIsNotPass`).
+- **[Medium] Substring rule matching false-positives.** Fixed: architecture rules
+  now match whole path segments (`pathHasSegment`), so `repository-utils` is not
+  flagged by a `/repository` rule (`TestArchitectureNoSubstringFalsePositive`,
+  `TestPathHasSegment`).
+- **[Medium] `WaitingApproval` unreachable.** Acknowledged and left as a documented
+  limitation: the bounded-repair path terminates in `Failed`; wiring an
+  approval-request event into the state machine is deferred (the `repair.Policy`
+  escalation and the state exist, but no reconcile path emits `ApprovalRequested`).
+- **[Low] identical-patch guard only checks the immediate previous digest; delete
+  of an out-of-scope file undetected.** Acknowledged; the round bound still
+  guarantees termination.
+
 
 ## Known limitations
 

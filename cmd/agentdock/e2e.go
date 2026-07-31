@@ -10,7 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/agentdock/agentdock-verify/internal/controller"
+	"github.com/agentdock/agentdock-verify/internal/domain"
+	"github.com/agentdock/agentdock-verify/internal/reasoner"
 	"github.com/agentdock/agentdock-verify/internal/repair"
+	"github.com/agentdock/agentdock-verify/internal/store"
 	"github.com/agentdock/agentdock-verify/internal/verifier"
 )
 
@@ -108,6 +112,30 @@ func runE2ERecorded(cmd *cobra.Command) error {
 	printReport(w, "v2", rep2)
 	if !rep2.Passed {
 		return fmt.Errorf("e2e: v2 should pass after the fix; evidence=%v", rep2.AllEvidence())
+	}
+
+	// --- Authoritative path: drive a run through the WIRED controller, whose
+	// CmdVerify calls the real verification hub (NewHubVerifier). This proves the
+	// verdict flows through the state machine — VerificationPassed is emitted by
+	// the hub's report, not by the reasoner — over the clean v2 tree. ---
+	st := store.NewInMemory()
+	hubVerify := controller.NewHubVerifier(plan, func(_ context.Context, _ domain.State) verifier.Input {
+		return verifier.Input{WorkspaceDir: ws, WorkspaceDigest: digestTree(ws), AllowedPaths: allowed, BaselineDigests: baseline}
+	})
+	ctl := controller.New(st, reasoner.NewFake(), controller.WithVerifier(hubVerify))
+	if _, err := ctl.CreateRun(ctx, "e2e", "fix-handler-layer-violation", "spec"); err != nil {
+		return err
+	}
+	if _, err := ctl.RunToCompletion(ctx, "e2e", 50); err != nil {
+		return err
+	}
+	final, err := ctl.State(ctx, "e2e")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "[controller] wired run reached: %s (verifier-decided)\n", final.Status)
+	if final.Status != domain.StateSucceeded {
+		return fmt.Errorf("e2e: wired controller run = %s, want Succeeded", final.Status)
 	}
 
 	// Old evidence is bound to v1's digest; v2's report is bound to v2's digest,
