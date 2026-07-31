@@ -21,6 +21,7 @@ func newDemoCmd() *cobra.Command {
 	}
 	demo.AddCommand(newDemoFakeCmd())
 	demo.AddCommand(newDemoRecoverCmd())
+	demo.AddCommand(newDemoTakeoverCmd())
 	return demo
 }
 

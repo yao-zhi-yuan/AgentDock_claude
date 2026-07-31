@@ -32,8 +32,8 @@ GO_LDFLAGS := -ldflags=-linkmode=external
         lint test test-race test-integration test-chaos \
         security-test e2e-recorded e2e-replay e2e-chaos e2e-live \
         migrate migrate-down demo-fake demo-eino-recorded demo-recover \
-        test-rebuild-state test-chaos-worker-kill sandbox-security-test \
-        compose-up compose-down clean
+        test-rebuild-state test-chaos-worker-kill chaos-worker-kill demo-takeover \
+        sandbox-security-test compose-up compose-down clean
 
 # ---------------------------------------------------------------------------
 # Help
@@ -128,9 +128,9 @@ demo-fake:
 	@go run $(GO_LDFLAGS) ./cmd/agentdock demo fake
 
 test-integration:
-	@echo "test-integration: postgres event store + reconciliation (phase 2)"
+	@echo "test-integration: postgres event store + reconciliation + lease/fencing (phase 2-3)"
 	@echo "using DATABASE_URL=$(DATABASE_URL)"
-	@DATABASE_URL="$(DATABASE_URL)" go test $(GO_LDFLAGS) -tags=integration ./internal/store/... ./internal/controller/...
+	@DATABASE_URL="$(DATABASE_URL)" go test $(GO_LDFLAGS) -tags=integration ./internal/store/... ./internal/controller/... ./internal/lease/...
 
 # migrate applies the SQL schema (phase 2). Idempotent: safe to run repeatedly.
 # It targets the DATABASE_URL above (the isolated compose postgres), NOT 5432.
@@ -155,11 +155,29 @@ test-rebuild-state:
 demo-recover:
 	@DATABASE_URL="$(DATABASE_URL)" go run $(GO_LDFLAGS) ./cmd/agentdock demo recover --store-postgres
 
-test-chaos:
-	@echo "test-chaos: not implemented in phase 0 (planned: phase 3)"
+# ---------------------------------------------------------------------------
+# Phase 3 — real targets (worker lease / fencing / crash recovery)
+# ---------------------------------------------------------------------------
 
+# test-chaos runs the deterministic (seeded) chaos suite: 100 randomized
+# kill/takeover runs must all converge to an allowed terminal with a contiguous,
+# single-writer-per-token log (plan §12.4). No DB needed (in-memory stores).
+test-chaos:
+	@echo "test-chaos: deterministic worker-kill chaos (phase 3, seeded)"
+	@go test $(GO_LDFLAGS) -tags=chaos ./internal/controller/... -run 'Chaos'
+
+# test-chaos-worker-kill is the focused 100x random-kill convergence test.
 test-chaos-worker-kill:
-	@echo "test-chaos-worker-kill: not implemented in phase 0 (planned: phase 3)"
+	@echo "test-chaos-worker-kill: 100x random kill -> converge (phase 3)"
+	@go test $(GO_LDFLAGS) -tags=chaos ./internal/controller/... -run 'TestChaosRandomKill100' -v
+
+# chaos-worker-kill is the human demo companion (plan §12.5): a two-worker lease
+# takeover with a stale worker fenced out, driven deterministically (no sleeping).
+chaos-worker-kill:
+	@go run $(GO_LDFLAGS) ./cmd/agentdock demo takeover
+
+demo-takeover:
+	@go run $(GO_LDFLAGS) ./cmd/agentdock demo takeover
 
 sandbox-security-test:
 	@echo "sandbox-security-test: not implemented in phase 0 (planned: phase 4)"

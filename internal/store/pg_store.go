@@ -79,6 +79,50 @@ func (s *PostgresStore) AppendChecked(ctx context.Context, runID string, expecte
 // runs.version bump commit together (plan §11.3 "Event and Run version in the
 // same transaction; a failed transaction must not leave half an event").
 func (s *PostgresStore) appendTx(ctx context.Context, runID string, expectedVersion int64, events []domain.Event) ([]domain.Event, error) {
+	return s.appendTxFenced(ctx, runID, expectedVersion, false, 0, "", events)
+}
+
+// AppendFenced implements FencedStore (plan §12.2/§12.4): the fencing-token floor
+// check, the version CAS, the append, and raising the floor all happen inside ONE
+// transaction. A worker whose lease was taken over presents an old token and is
+// rejected with ErrFencedOut having written nothing — even under concurrency,
+// because the run row is locked FOR UPDATE for the duration.
+func (s *PostgresStore) AppendFenced(ctx context.Context, runID string, expectedVersion, fencingToken int64, workerID string, events []domain.Event) ([]domain.Event, error) {
+	return s.appendTxFenced(ctx, runID, expectedVersion, true, fencingToken, workerID, events)
+}
+
+// FencingFloor implements FencedStore: the run's current fencing floor (0 if the
+// run is unknown or no fenced write has happened yet).
+func (s *PostgresStore) FencingFloor(ctx context.Context, runID string) (int64, error) {
+	var f int64
+	err := s.pool.QueryRow(ctx, `SELECT fencing_floor FROM runs WHERE run_id = $1`, runID).Scan(&f)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("store: fencing floor: %w", err)
+	}
+	return f, nil
+}
+
+// RaiseFencingFloor implements FencedStore: monotonically raise the floor at
+// lease-acquire/takeover time so a superseded worker is fenced out immediately
+// (plan §12.4). The WHERE guard keeps it monotonic under concurrency.
+func (s *PostgresStore) RaiseFencingFloor(ctx context.Context, runID string, token int64) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE runs SET fencing_floor = $2 WHERE run_id = $1 AND fencing_floor < $2`,
+		runID, token)
+	if err != nil {
+		return fmt.Errorf("store: raise fencing floor: %w", err)
+	}
+	return nil
+}
+
+// appendTxFenced is the unified transactional writer. When fenced is false it is
+// a plain (or CAS) append; when fenced is true it additionally enforces the
+// fencing-token floor and raises it. Keeping one routine guarantees fenced and
+// unfenced writes share identical seq/idempotency/version semantics.
+func (s *PostgresStore) appendTxFenced(ctx context.Context, runID string, expectedVersion int64, fenced bool, fencingToken int64, workerID string, events []domain.Event) ([]domain.Event, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("store: begin tx: %w", err)
@@ -102,6 +146,19 @@ func (s *PostgresStore) appendTx(ctx context.Context, runID string, expectedVers
 	// Optimistic-concurrency check (plan §11.2/§11.3). AnyVersion skips it.
 	if expectedVersion != AnyVersion && expectedVersion != curVersion {
 		return nil, ErrVersionConflict
+	}
+
+	// Fencing check (plan §12.2/§12.4): read the run's current floor under the
+	// same row lock and reject a stale token. Skipped for unfenced writes (run
+	// creation, control events use the CAS path). A new run has floor 0.
+	if fenced && runExists {
+		var floor int64
+		if err := tx.QueryRow(ctx, `SELECT fencing_floor FROM runs WHERE run_id = $1`, runID).Scan(&floor); err != nil {
+			return nil, fmt.Errorf("store: read fencing floor: %w", err)
+		}
+		if fencingToken < floor {
+			return nil, ErrFencedOut
+		}
 	}
 
 	// Filter idempotency-key duplicates already present in the log, and within
@@ -137,6 +194,11 @@ func (s *PostgresStore) appendTx(ctx context.Context, runID string, expectedVers
 
 		e.RunID = runID
 		e.Seq = int(nextSeq)
+		// Stamp the writing worker/token for audit on fenced writes (plan §12.2).
+		if fenced {
+			e.WorkerID = workerID
+			e.FencingToken = fencingToken
+		}
 
 		payload, err := json.Marshal(e.Payload)
 		if err != nil {
@@ -193,6 +255,17 @@ func (s *PostgresStore) appendTx(ctx context.Context, runID string, expectedVers
 		if ct.RowsAffected() != 1 {
 			// Someone changed version between our lock and update — treat as conflict.
 			return nil, ErrVersionConflict
+		}
+	}
+
+	// Raise the fencing floor to this writer's token on a successful fenced write
+	// (only upward). Same transaction, so the floor and the events it fences move
+	// together (plan §12.2).
+	if fenced && len(appended) > 0 {
+		if _, err := tx.Exec(ctx,
+			`UPDATE runs SET fencing_floor = $2 WHERE run_id = $1 AND fencing_floor < $2`,
+			runID, fencingToken); err != nil {
+			return nil, fmt.Errorf("store: raise fencing floor: %w", err)
 		}
 	}
 
@@ -383,4 +456,5 @@ var (
 	_ FullStore        = (*PostgresStore)(nil)
 	_ Checkpointer     = (*PostgresStore)(nil)
 	_ ArtifactRegistry = (*PostgresStore)(nil)
+	_ FencedStore      = (*PostgresStore)(nil)
 )

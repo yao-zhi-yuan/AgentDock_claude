@@ -36,6 +36,14 @@ var (
 	// asserted (plan §11.2/§11.3 "stale version returns an explicit conflict, it
 	// is never silently overwritten"). Nothing is written when this is returned.
 	ErrVersionConflict = errors.New("store: run version conflict (stale write rejected)")
+
+	// ErrFencedOut is the fencing failure (plan §12.2/§12.4): a writer presented
+	// a fencing token older than the run's current authoritative token, so its
+	// append is rejected and nothing is written. This is how an old worker whose
+	// lease was taken over is prevented from ever polluting the log — even if it
+	// wakes up mid-action and tries to write a result. The token floor is stored
+	// per run and only ever increases.
+	ErrFencedOut = errors.New("store: writer fenced out (stale fencing token)")
 )
 
 // AnyVersion, passed as the expected version, disables the CAS check. It is not
@@ -75,6 +83,32 @@ type Store interface {
 
 	// ListRuns returns known run ids in a deterministic (sorted) order.
 	ListRuns(ctx context.Context) ([]string, error)
+}
+
+// FencedStore is the phase-3 fencing capability (plan §12.2/§12.4). A worker
+// appends under a fencing token; the store rejects any token below the run's
+// current floor with ErrFencedOut and raises the floor to the token used by a
+// successful write. This is enforced in the SAME transaction as the append and
+// the version CAS, so a stale worker can never interleave a write between the
+// fence check and the insert. InMemoryStore and PostgresStore implement it.
+type FencedStore interface {
+	// AppendFenced is AppendChecked plus a fencing-token floor check. It:
+	//   - rejects fencingToken < current floor with ErrFencedOut (writes nothing);
+	//   - asserts the run version == expectedVersion (ErrVersionConflict if not);
+	//   - appends atomically and raises the floor to fencingToken.
+	// The events are stamped with workerID/fencingToken for audit.
+	AppendFenced(ctx context.Context, runID string, expectedVersion int64, fencingToken int64, workerID string, events []domain.Event) ([]domain.Event, error)
+
+	// FencingFloor returns the run's current fencing-token floor (0 if none).
+	FencingFloor(ctx context.Context, runID string) (int64, error)
+
+	// RaiseFencingFloor raises the run's floor to token if token is higher
+	// (idempotent, never lowers it). A worker calls this the moment it acquires or
+	// takes over a lease, so a superseded worker is fenced out IMMEDIATELY — not
+	// only once the new holder makes its first write (plan §12.4 "stale worker
+	// write rejected"). Racing takeovers are harmless: only the lease winner calls
+	// this, and the update is monotonic.
+	RaiseFencingFloor(ctx context.Context, runID string, token int64) error
 }
 
 // Checkpoint is a snapshot of a run's reduced state at a given seq (plan §11.2).
@@ -183,6 +217,9 @@ type InMemoryStore struct {
 	checkpoints map[string]Checkpoint // latest per run
 	attempts    map[string][]Attempt
 	artifacts   map[string][]Artifact
+	// fenceFloor is the per-run fencing-token floor: a write with a lower token is
+	// rejected (plan §12.2). It only ever increases.
+	fenceFloor map[string]int64
 }
 
 // NewInMemory returns an empty in-memory store.
@@ -192,6 +229,7 @@ func NewInMemory() *InMemoryStore {
 		checkpoints: make(map[string]Checkpoint),
 		attempts:    make(map[string][]Attempt),
 		artifacts:   make(map[string][]Artifact),
+		fenceFloor:  make(map[string]int64),
 	}
 }
 
@@ -221,7 +259,54 @@ func (s *InMemoryStore) AppendChecked(_ context.Context, runID string, expectedV
 	return appended, nil
 }
 
-// ReadRun implements Store. Returns a copy so callers cannot mutate the log.
+// AppendFenced implements FencedStore. It performs the fencing-token floor check,
+// the version CAS, and the append atomically under the store lock — the same
+// all-or-nothing guarantee the PostgreSQL implementation gets from a transaction.
+func (s *InMemoryStore) AppendFenced(_ context.Context, runID string, expectedVersion, fencingToken int64, workerID string, events []domain.Event) ([]domain.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Fence first: a stale token is rejected before anything else (plan §12.2).
+	if fencingToken < s.fenceFloor[runID] {
+		return nil, ErrFencedOut
+	}
+	cur := int64(len(s.runs[runID]))
+	if expectedVersion != AnyVersion && expectedVersion != cur {
+		return nil, ErrVersionConflict
+	}
+
+	// Stamp worker/token onto each event for audit before appending.
+	stamped := make([]domain.Event, len(events))
+	for i, e := range events {
+		e.WorkerID = workerID
+		e.FencingToken = fencingToken
+		stamped[i] = e
+	}
+	merged, appended := appendToLog(s.runs[runID], runID, stamped)
+	s.runs[runID] = merged
+	// Raise the floor to this token on a successful write.
+	if fencingToken > s.fenceFloor[runID] {
+		s.fenceFloor[runID] = fencingToken
+	}
+	return appended, nil
+}
+
+// FencingFloor implements FencedStore.
+func (s *InMemoryStore) FencingFloor(_ context.Context, runID string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fenceFloor[runID], nil
+}
+
+// RaiseFencingFloor implements FencedStore: monotonically raise the floor.
+func (s *InMemoryStore) RaiseFencingFloor(_ context.Context, runID string, token int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if token > s.fenceFloor[runID] {
+		s.fenceFloor[runID] = token
+	}
+	return nil
+}
 func (s *InMemoryStore) ReadRun(_ context.Context, runID string) ([]domain.Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -308,4 +393,5 @@ var (
 	_ FullStore        = (*InMemoryStore)(nil)
 	_ Checkpointer     = (*InMemoryStore)(nil)
 	_ ArtifactRegistry = (*InMemoryStore)(nil)
+	_ FencedStore      = (*InMemoryStore)(nil)
 )
