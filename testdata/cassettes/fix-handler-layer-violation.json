@@ -1,0 +1,21 @@
+{
+  "name": "fix-handler-layer-violation",
+  "steps": [
+    {
+      "events": [
+        { "kind": "text_delta", "text": "Reading the handler to locate the layering violation. " },
+        { "kind": "tool_call", "tool_name": "repo.read", "tool_args": { "path": "internal/handler/handler.go" } },
+        { "kind": "usage", "usage": { "prompt_tokens": 220, "completion_tokens": 40, "total_tokens": 260 } },
+        { "kind": "finish" }
+      ]
+    },
+    {
+      "events": [
+        { "kind": "text_delta", "text": "Routing the handler through the service layer and fixing NormalizeName. " },
+        { "kind": "tool_call", "tool_name": "repo.apply_patch", "tool_args": { "path": "internal/handler/handler.go" } },
+        { "kind": "usage", "usage": { "prompt_tokens": 260, "completion_tokens": 90, "total_tokens": 350 } },
+        { "kind": "finish" }
+      ]
+    }
+  ]
+}

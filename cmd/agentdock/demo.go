@@ -23,6 +23,7 @@ func newDemoCmd() *cobra.Command {
 	demo.AddCommand(newDemoRecoverCmd())
 	demo.AddCommand(newDemoTakeoverCmd())
 	demo.AddCommand(newDemoSandboxCmd())
+	demo.AddCommand(newDemoEinoRecordedCmd())
 	return demo
 }
 

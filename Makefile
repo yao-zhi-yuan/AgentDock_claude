@@ -189,7 +189,7 @@ demo-sandbox:
 	@go run $(GO_LDFLAGS) ./cmd/agentdock demo sandbox
 
 demo-eino-recorded:
-	@echo "demo-eino-recorded: not implemented in phase 0 (planned: phase 5)"
+	@go run $(GO_LDFLAGS) ./cmd/agentdock demo eino-recorded
 
 e2e-recorded:
 	@echo "e2e-recorded: not implemented in phase 0 (planned: phase 6)"
