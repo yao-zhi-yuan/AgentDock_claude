@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -129,4 +130,56 @@ func (pol Policy) CheckNetwork() Decision {
 		return allow("network")
 	}
 	return deny(ErrNetworkDenied, "network")
+}
+
+// ResolveInRoot maps a workspace-relative path to a concrete host path under
+// root and guarantees the RESOLVED path (following symlinks) still lives inside
+// root. String normalization (NormalizeRel) stops lexical `../` escapes, but a
+// symlink is a runtime filesystem escape: a lexically-legal `internal/link`
+// could point at `/etc`. This is the defense for plan §13.4 "symbolic link
+// escape is rejected" — the one place a tool's file access must go through
+// before touching the host filesystem.
+//
+// It resolves symlinks in the deepest existing ancestor (so a not-yet-created
+// file under an allowed dir is fine) and rejects anything whose real location
+// leaves the (symlink-resolved) root with ErrTraversal.
+func ResolveInRoot(root, rel string) (string, error) {
+	norm, err := NormalizeRel(rel)
+	if err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve root %q: %v", ErrTraversal, root, err)
+	}
+	joined := filepath.Join(realRoot, filepath.FromSlash(norm))
+
+	// Resolve symlinks on the longest existing prefix of the target, then re-append
+	// the not-yet-existing tail. This handles both existing symlinks and paths to
+	// files that do not exist yet.
+	resolved := resolveExistingPrefix(joined)
+
+	// The resolved path must be the root itself or strictly under it.
+	rp := filepath.Clean(resolved)
+	rr := filepath.Clean(realRoot)
+	if rp != rr && !strings.HasPrefix(rp, rr+string(filepath.Separator)) {
+		return "", fmt.Errorf("%w: %q resolves to %q outside root %q", ErrTraversal, rel, rp, rr)
+	}
+	return rp, nil
+}
+
+// resolveExistingPrefix EvalSymlinks the longest existing ancestor of p and
+// re-appends the remaining (non-existent) tail, so symlinks anywhere along the
+// existing portion are followed while a path to a new file still resolves.
+func resolveExistingPrefix(p string) string {
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	dir, base := filepath.Split(p)
+	dir = strings.TrimSuffix(dir, string(filepath.Separator))
+	if dir == "" || dir == p {
+		return p
+	}
+	return filepath.Join(resolveExistingPrefix(dir), base)
 }

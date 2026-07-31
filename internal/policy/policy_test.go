@@ -2,6 +2,8 @@ package policy
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -106,5 +108,61 @@ func TestEmptyAllowlistDeniesAll(t *testing.T) {
 	pol := Policy{}
 	if d := pol.CheckPath("internal/x"); d.Allowed {
 		t.Fatalf("empty allowlist must deny all paths")
+	}
+}
+
+// ResolveInRoot must reject a SYMLINK escape (plan §13.4 "symbolic link escape is
+// rejected"). Lexical normalization alone cannot catch this — the path is
+// lexically legal but the symlink points outside the root at runtime.
+func TestResolveInRootRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir() // a sibling the symlink will point to
+
+	// A legal in-root subdir, and a symlink inside root -> outside.
+	if err := os.MkdirAll(filepath.Join(root, "internal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "internal", "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink not supported here: %v", err)
+	}
+
+	// Reaching a file THROUGH the escaping symlink must be rejected.
+	_, err := ResolveInRoot(root, "internal/escape/secret.txt")
+	if err == nil || !errors.Is(err, ErrTraversal) {
+		t.Fatalf("symlink escape: got err=%v, want ErrTraversal", err)
+	}
+}
+
+// ResolveInRoot accepts a legitimate in-root path (existing and not-yet-existing).
+func TestResolveInRootAcceptsInRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "internal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// existing dir
+	if _, err := ResolveInRoot(root, "internal"); err != nil {
+		t.Fatalf("in-root existing dir rejected: %v", err)
+	}
+	// not-yet-existing file under an allowed dir
+	got, err := ResolveInRoot(root, "internal/new.go")
+	if err != nil {
+		t.Fatalf("in-root new file rejected: %v", err)
+	}
+	// The resolved path is under the (symlink-resolved) root.
+	realRoot, _ := filepath.EvalSymlinks(root)
+	if want := filepath.Join(realRoot, "internal", "new.go"); got != want {
+		t.Fatalf("resolved = %q, want %q", got, want)
+	}
+}
+
+// ResolveInRoot still rejects lexical traversal and absolute paths (delegates to
+// NormalizeRel before touching the filesystem).
+func TestResolveInRootRejectsLexicalEscape(t *testing.T) {
+	root := t.TempDir()
+	for _, bad := range []string{"../etc/passwd", "/etc/passwd", "a/../../b"} {
+		if _, err := ResolveInRoot(root, bad); err == nil {
+			t.Fatalf("ResolveInRoot(%q) should be rejected", bad)
+		}
 	}
 }

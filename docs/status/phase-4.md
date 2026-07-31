@@ -132,3 +132,28 @@ demo-sandbox: OK
 
 No Eino / real model (phase 5), no verifier/repair (phase 6). `go list -deps`
 shows no eino imports; sandbox uses only the docker CLI + stdlib + git.
+
+## Independent review resolution
+
+An independent read-only security review of the phase-4 commit raised one High:
+
+- **[High] §13.4 "symbolic link escape is rejected" was claimed but had no code or
+  test.** `NormalizeRel` is pure string cleaning and cannot catch a symlink escape
+  (a lexically-legal `internal/link` can point at `/etc` at runtime). Resolved by
+  adding `policy.ResolveInRoot(root, rel)`: it normalizes, then `EvalSymlinks` the
+  longest existing ancestor and rejects any path whose real location leaves the
+  symlink-resolved root with `ErrTraversal`. Wired into enforcement via
+  `tools.Guard.CheckCallInRoot`, which audits an escape as `path_traversal`.
+  Tests: `TestResolveInRootRejectsSymlinkEscape`, `TestResolveInRootAcceptsInRoot`,
+  `TestResolveInRootRejectsLexicalEscape`, `TestGuardCheckCallInRootSymlinkEscapeAudited`,
+  `TestGuardCheckCallInRootResolvesInRoot` (real symlinks created on disk).
+
+- **[Low] timeout kill uses a background context + `rm -f` fallback alongside
+  `--rm`.** Acknowledged as adequate defense-in-depth; `TestSandboxCommandTimeout`
+  confirms prompt termination and no container leak was observed.
+
+Container-level defense-in-depth note: even without the path-layer check, the
+sandbox mounts only the private worktree, so a symlink to a host path is not
+resolvable inside the container (the host path is not mounted). The path-layer
+`ResolveInRoot` adds the host-side guard for when tool bodies resolve paths
+before handing them to the sandbox.

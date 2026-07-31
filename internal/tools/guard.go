@@ -61,6 +61,29 @@ func (g *Guard) CheckCall(tool string, paths []string, wantsNetwork bool) (Contr
 	return c, nil
 }
 
+// CheckCallInRoot is CheckCall plus a runtime symlink-escape check against a
+// concrete workspace root (plan §13.4 "symbolic link escape is rejected"). Use
+// it when the host workspace path is known (a tool is about to touch the
+// filesystem): a path that is lexically legal but whose symlinks resolve outside
+// the root is denied and audited as a traversal. Returns the resolved host paths
+// in the same order as the input.
+func (g *Guard) CheckCallInRoot(tool, workspaceRoot string, paths []string, wantsNetwork bool) (Contract, []string, error) {
+	c, err := g.CheckCall(tool, paths, wantsNetwork)
+	if err != nil {
+		return Contract{}, nil, err
+	}
+	resolved := make([]string, 0, len(paths))
+	for _, p := range paths {
+		rp, rerr := policy.ResolveInRoot(workspaceRoot, p)
+		if rerr != nil {
+			g.emit(audit.KindPathTraversal, tool, p, rerr.Error())
+			return Contract{}, nil, fmt.Errorf("tools: %s denied path %q: %w", tool, p, rerr)
+		}
+		resolved = append(resolved, rp)
+	}
+	return c, resolved, nil
+}
+
 // AuditExecResult records truncation/timeout audit events from a sandbox result
 // so oversized output or a killed command always leaves a trail (plan §13.4).
 func (g *Guard) AuditExecResult(tool string, res sandbox.ExecResult) {
