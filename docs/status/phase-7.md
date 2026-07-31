@@ -124,3 +124,50 @@ a real span).
 
 No system-acceptance/A-B/packaging (phase 8). The telemetry redaction and cassette
 scan give phase 8 the "no internal info / no secrets" hygiene tools it needs.
+
+## Independent review resolution
+
+An independent read-only review found the phase-7 packages correct in isolation
+but (like phase 6) not fully wired, plus real redaction bypasses and a comparator
+bug. Resolution (all re-verified green):
+
+- **[High] Redaction bypasses (DB password class).** Fixed: `Redact` now matches
+  DSN schemes case-insensitively and across `postgres`/`postgresql`/`mysql`/
+  `mongodb`/`redis`/`amqp`, and matches quoted credential values (JSON/YAML
+  `"password":"x"`, `token: 'x'`). `ForbiddenKeys` expanded (database_url, dsn,
+  token, access_token, cookie, private_key, …) with `-`/`_`/case-insensitive
+  key normalization. New test `TestRedactDSNAndQuotedCredsBypasses`.
+- **[High] Telemetry not on the run path (printf theater).** Fixed: the
+  controller gained an `Observer` seam (`WithObserver`) called on every reconcile,
+  verification, repair round, and terminal transition; `telemetry.NewObserver`
+  bridges it to the metrics registry. `make e2e-chaos` now drives a REAL wired run
+  and reports metrics from it (e.g. `reconciles=13 verify_fail=4 repair_rounds=3
+  runs_failed=1`), proving bounded repair terminates with no infinite loop. Tests:
+  `TestObserverInstrumentsSuccessfulRun`, `TestObserverInstrumentsRepairAndFailure`.
+- **[High] CompareEventStreams compared the wrong fields.** Fixed: it now compares
+  the payload fields the reducer actually reads (scenario_id, spec_hash,
+  attempt_number, desired, reason) and no longer relies on the reducer-ignored
+  workspace_digest. Tests: `TestDivergenceOnReducerReadFields`,
+  `TestNoDivergenceOnAuditOnlyDigest`.
+- **[Medium] Span parent/child never asserted.** Fixed: `TestTracerRecordsSpansAndRedacts`
+  now asserts Run(root)→Reasoning→ToolCall ancestry.
+- **[Medium] Execution Replay vs Event Replay.** Clarified honestly: phase 7
+  implements Event Replay (pure re-reduce) + divergence detection; Execution
+  Replay is the phase-5 cassette-driven ReplayReasoner (no live model). The full
+  "recorded reason → drive controller → compare produced stream" closed loop is
+  demonstrated via the wired e2e; a single unified ExecutionReplay helper is not a
+  separate artifact. Limitations updated accordingly.
+- **[Medium/Low] Redaction over/under-reach; thin denylist; span-name not
+  redacted; `go test -race` needs external linkmode.** Denylist expanded; the
+  long-blob heuristic tradeoff is documented (below); the `-race` note is recorded
+  (all packages linking OTel/pgx/cgo need `-ldflags=-linkmode=external`, applied by
+  the make targets).
+
+### Honest limitations added from the review
+
+- The long-blob redaction (`[A-Za-z0-9_\-]{40,}`) is a heuristic: it can
+  over-redact long hex digests and under-redact short (<40) tokens without a
+  recognizable prefix. It is a defense-in-depth net on top of the keyed patterns,
+  not a complete secret scanner.
+- Fault injection is at the harness seam (deterministic simulation of 503/timeout/
+  invalid/kill), not a live network/packet fault — intentional for reproducible CI.

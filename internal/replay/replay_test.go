@@ -53,6 +53,36 @@ func TestDivergenceOnPayloadReason(t *testing.T) {
 	}
 }
 
+// Review-driven: a difference in a reducer-READ payload field (attempt number)
+// must diverge, because it reduces to a different State. This guards the earlier
+// bug where the comparator ignored the fields the reducer actually reads.
+func TestDivergenceOnReducerReadFields(t *testing.T) {
+	base := domain.Event{RunID: "r", Seq: 2, Type: domain.EventAttemptStarted, Payload: domain.Payload{AttemptNumber: 1}}
+	other := base
+	other.Payload.AttemptNumber = 2
+	if d := CompareEventStreams([]domain.Event{base}, []domain.Event{other}); d == nil || d.Field != "payload.attempt_number" {
+		t.Fatalf("attempt_number difference must diverge, got %v", d)
+	}
+
+	pauseA := domain.Event{RunID: "r", Seq: 1, Type: domain.EventRunDesiredStateChanged, Payload: domain.Payload{Desired: domain.DesiredPaused}}
+	pauseB := pauseA
+	pauseB.Payload.Desired = domain.DesiredRunning
+	if d := CompareEventStreams([]domain.Event{pauseA}, []domain.Event{pauseB}); d == nil || d.Field != "payload.desired" {
+		t.Fatalf("desired-state difference must diverge, got %v", d)
+	}
+}
+
+// A difference ONLY in an audit-only field the reducer ignores (workspace_digest)
+// must NOT diverge — it does not change the reduced state.
+func TestNoDivergenceOnAuditOnlyDigest(t *testing.T) {
+	a := domain.Event{RunID: "r", Seq: 1, Type: domain.EventVerificationPassed, Payload: domain.Payload{WorkspaceDigest: "d1"}}
+	b := a
+	b.Payload.WorkspaceDigest = "d2"
+	if d := CompareEventStreams([]domain.Event{a}, []domain.Event{b}); d != nil {
+		t.Fatalf("audit-only digest difference must not diverge, got %s", d)
+	}
+}
+
 // EventReplay is a pure re-reduce: same events -> same state, no model/tool.
 func TestEventReplayIsPureRefold(t *testing.T) {
 	events := []domain.Event{

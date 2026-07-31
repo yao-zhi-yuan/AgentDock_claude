@@ -14,13 +14,17 @@ import (
 )
 
 // redactPatterns matches secret-shaped substrings that must never appear in a
-// span attribute or log. Each is replaced with a fixed marker.
+// span attribute or log. Each is replaced with a fixed marker. All are
+// case-insensitive and cover quoted values so JSON/YAML forms are also caught.
 var redactPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)sk-[A-Za-z0-9_\-]{8,}`),                                 // OpenAI-style keys
-	regexp.MustCompile(`(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*[^\s"']+`), // key=value creds
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]+`),                             // bearer tokens
-	regexp.MustCompile(`postgres://[^@\s]+@[^\s"']+`),                               // DSNs with credentials
-	regexp.MustCompile(`[A-Za-z0-9_\-]{40,}`),                                       // long token-like blobs
+	regexp.MustCompile(`(?i)sk-[A-Za-z0-9_\-]{8,}`), // OpenAI-style keys
+	// key: value / key=value creds, including quoted keys ("password":) and
+	// quoted values ("x" or 'x'), so JSON/YAML forms are also caught.
+	regexp.MustCompile(`(?i)(api[_-]?key|secret|password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|private[_-]?key)"?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,}]+)`),
+	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]+`), // bearer tokens
+	// DSNs with embedded credentials, any common scheme, case-insensitive.
+	regexp.MustCompile(`(?i)(postgres|postgresql|mysql|mongodb|redis|amqp|rediss)://[^@\s"']+@[^\s"']+`),
+	regexp.MustCompile(`[A-Za-z0-9_\-]{40,}`), // long token-like blobs
 }
 
 const redactionMarker = "[REDACTED]"
@@ -45,14 +49,35 @@ func redactHome(s string) string { return homeRe.ReplaceAllString(s, "[HOME]") }
 
 // ForbiddenKeys are span-attribute keys that must never be set (a hard denylist
 // on top of value redaction). Attempting to set one is dropped by SafeAttrs.
+// Keys are compared case-insensitively AND with '-'/'_' normalized, so
+// "API-KEY", "api_key", "apikey" are all covered.
 var ForbiddenKeys = map[string]struct{}{
-	"api_key":       {},
-	"apikey":        {},
-	"password":      {},
-	"secret":        {},
-	"authorization": {},
-	"db_password":   {},
-	"env":           {}, // full environment dump
+	"apikey":           {},
+	"password":         {},
+	"passwd":           {},
+	"pwd":              {},
+	"secret":           {},
+	"authorization":    {},
+	"dbpassword":       {},
+	"databaseurl":      {},
+	"dsn":              {},
+	"connectionstring": {},
+	"token":            {},
+	"accesstoken":      {},
+	"refreshtoken":     {},
+	"privatekey":       {},
+	"cookie":           {},
+	"openaiapikey":     {},
+	"env":              {}, // full environment dump
+}
+
+// normalizeKey lowercases and strips '-'/'_' so denylist matching is robust to
+// naming style (api-key / api_key / apikey all normalize to "apikey").
+func normalizeKey(k string) string {
+	k = strings.ToLower(k)
+	k = strings.ReplaceAll(k, "-", "")
+	k = strings.ReplaceAll(k, "_", "")
+	return k
 }
 
 // Attr is a redaction-safe span attribute.
@@ -67,7 +92,7 @@ type Attr struct {
 func SafeAttrs(kv map[string]string) []Attr {
 	out := make([]Attr, 0, len(kv))
 	for k, v := range kv {
-		if _, forbidden := ForbiddenKeys[strings.ToLower(k)]; forbidden {
+		if _, forbidden := ForbiddenKeys[normalizeKey(k)]; forbidden {
 			continue
 		}
 		out = append(out, Attr{Key: k, Value: Redact(v)})

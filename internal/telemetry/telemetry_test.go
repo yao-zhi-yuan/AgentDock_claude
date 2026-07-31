@@ -27,6 +27,27 @@ func TestRedactSecrets(t *testing.T) {
 	}
 }
 
+// Review-driven: DSN scheme variants, case, and quoted credential values must
+// all be redacted (the bypasses an independent review found).
+func TestRedactDSNAndQuotedCredsBypasses(t *testing.T) {
+	leaky := map[string]string{
+		"postgresql scheme": "database_url=postgresql://u:p@h/db",
+		"case-insensitive":  "Postgres://u:sekret@h/db",
+		"mysql scheme":      "mysql://root:toor@h/db",
+		"quoted json pw":    `{"password":"hunter2secret"}`,
+		"quoted yaml pw":    `password: "hunter2secret"`,
+		"single-quoted":     "token: 'abc123secretval'",
+	}
+	for name, in := range leaky {
+		out := Redact(in)
+		for _, secret := range []string{"sekret", "toor", "hunter2secret", "abc123secretval", "u:p@h"} {
+			if strings.Contains(out, secret) {
+				t.Fatalf("%s: secret %q leaked: %q -> %q", name, secret, in, out)
+			}
+		}
+	}
+}
+
 // Home directory prefixes are stripped so user paths do not leak.
 func TestRedactHome(t *testing.T) {
 	if out := Redact("/Users/alice/secret/file"); strings.Contains(out, "alice") {
@@ -90,6 +111,24 @@ func TestTracerRecordsSpansAndRedacts(t *testing.T) {
 	spans := tr.Spans()
 	if len(spans) != 3 {
 		t.Fatalf("expected 3 spans, got %d", len(spans))
+	}
+	// Span parent/child relationships must be correct (plan §16.3 hierarchy):
+	// find Run (root) and assert ToolCall's ancestry chains up to it.
+	byName := map[string]int{}
+	for i, s := range spans {
+		byName[s.Name()] = i
+	}
+	run := spans[byName["Run"]]
+	reasoning := spans[byName["Reasoning"]]
+	toolcall := spans[byName["ToolCall"]]
+	if run.Parent().IsValid() {
+		t.Fatalf("Run should be a root span (no valid parent)")
+	}
+	if reasoning.Parent().SpanID() != run.SpanContext().SpanID() {
+		t.Fatalf("Reasoning parent should be Run")
+	}
+	if toolcall.Parent().SpanID() != reasoning.SpanContext().SpanID() {
+		t.Fatalf("ToolCall parent should be Reasoning")
 	}
 	for _, s := range spans {
 		for _, a := range s.Attributes() {

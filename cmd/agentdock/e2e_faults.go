@@ -6,9 +6,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/agentdock/agentdock-verify/internal/controller"
 	"github.com/agentdock/agentdock-verify/internal/domain"
 	"github.com/agentdock/agentdock-verify/internal/fault"
+	"github.com/agentdock/agentdock-verify/internal/reasoner"
 	"github.com/agentdock/agentdock-verify/internal/replay"
+	"github.com/agentdock/agentdock-verify/internal/store"
 	"github.com/agentdock/agentdock-verify/internal/telemetry"
 )
 
@@ -85,10 +88,29 @@ func runE2EChaos(cmd *cobra.Command) error {
 		}
 	}
 
+	// Drive a REAL run through the wired controller with the telemetry observer,
+	// so the reported metrics come from an actual reconcile loop — not a printed
+	// figure. A failing verifier exercises the repair/failure counters.
+	st := store.NewInMemory()
+	ctl := controller.New(st, reasoner.NewFake(),
+		controller.WithVerifier(func(context.Context, domain.State) controller.Verdict {
+			return controller.Verdict{Passed: false, Detail: "injected verification failure"}
+		}),
+		controller.WithObserver(telemetry.NewObserver(m)),
+	)
+	if _, err := ctl.CreateRun(runCtx, "chaos-run", "chaos", "spec"); err != nil {
+		return err
+	}
+	if _, err := ctl.RunToCompletion(runCtx, "chaos-run", 100); err != nil {
+		return err
+	}
+	final, _ := ctl.State(runCtx, "chaos-run")
+	fmt.Fprintf(w, "wired run terminated at: %s (bounded repair, no infinite loop)\n", final.Status)
+
 	snap := m.Snapshot()
 	fmt.Fprintln(w, "------------------------------------------------------------")
-	fmt.Fprintf(w, "metrics: tool_calls=%d tool_errors=%d lease_takeovers=%d spans=%d\n",
-		snap.ToolCalls, snap.ToolErrors, snap.LeaseTakeovers, len(tr.Spans()))
+	fmt.Fprintf(w, "metrics (from the real run): reconciles=%d verify_fail=%d repair_rounds=%d runs_failed=%d tool_calls=%d lease_takeovers=%d spans=%d\n",
+		snap.ReconcileCount, snap.VerificationFail, snap.RepairRounds, snap.RunsByState["Failed"], snap.ToolCalls, snap.LeaseTakeovers, len(tr.Spans()))
 	fmt.Fprintln(w, "faults reacted to within bounds; no unbounded loop, no crash")
 	fmt.Fprintln(w, "e2e-chaos: OK")
 	return nil

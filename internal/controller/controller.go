@@ -44,7 +44,27 @@ type Controller struct {
 	clock        Clock
 	verify       VerifyFn
 	maxRepair    int
+	obs          Observer
 }
+
+// Observer receives reconcile-path telemetry callbacks so the controller can be
+// instrumented (metrics/traces) WITHOUT importing the telemetry package — the
+// caller wires concrete implementations. All methods are optional (nil-safe via
+// the noopObserver default), so the pure state-machine demos need no telemetry.
+type Observer interface {
+	OnReconcile(runID string)
+	OnVerification(runID string, passed bool)
+	OnRepairRound(runID string)
+	OnRunState(runID string, state string)
+}
+
+// noopObserver is the default when none is injected.
+type noopObserver struct{}
+
+func (noopObserver) OnReconcile(string)          {}
+func (noopObserver) OnVerification(string, bool) {}
+func (noopObserver) OnRepairRound(string)        {}
+func (noopObserver) OnRunState(string, string)   {}
 
 // Verdict is the outcome of running the verification hub for a run/attempt. It is
 // the seam between the controller and internal/verifier, so the controller does
@@ -77,6 +97,10 @@ func WithClock(c Clock) Option { return func(ct *Controller) { ct.clock = c } }
 // the deterministic pass stub (state-machine demos with no workspace).
 func WithVerifier(fn VerifyFn) Option { return func(ct *Controller) { ct.verify = fn } }
 
+// WithObserver injects a telemetry observer for the reconcile path (metrics /
+// traces). Optional; defaults to a no-op.
+func WithObserver(o Observer) Option { return func(ct *Controller) { ct.obs = o } }
+
 // WithMaxRepair sets the bounded-repair cap enforced on the reconcile path
 // (plan §15.2 default 3). Zero keeps the default.
 func WithMaxRepair(n int) Option {
@@ -101,6 +125,7 @@ func New(st store.Store, rs reasoner.Reasoner, opts ...Option) *Controller {
 		reasoner:     rs,
 		allowedTools: toSet(DefaultAllowedTools),
 		maxRepair:    3,
+		obs:          noopObserver{},
 	}
 	for _, o := range opts {
 		o(c)
@@ -240,6 +265,24 @@ func (c *Controller) Reconcile(ctx context.Context, runID string) (Outcome, erro
 	out.State = newState
 	out.Appended = []domain.Event{ev}
 	out.Progressed = true
+
+	// Telemetry (no-op unless an observer is injected): record the reconcile, the
+	// verification verdict, repair rounds, and terminal state transitions, so the
+	// metrics/traces reflect the REAL reconcile path (not a demo-only counter).
+	c.obs.OnReconcile(runID)
+	switch ev.Type {
+	case domain.EventVerificationPassed:
+		c.obs.OnVerification(runID, true)
+	case domain.EventVerificationFailed:
+		c.obs.OnVerification(runID, false)
+	case domain.EventAttemptStarted:
+		if st.Status == domain.StateRepairing {
+			c.obs.OnRepairRound(runID)
+		}
+	}
+	if newState.Status.IsTerminal() {
+		c.obs.OnRunState(runID, string(newState.Status))
+	}
 	return out, nil
 }
 

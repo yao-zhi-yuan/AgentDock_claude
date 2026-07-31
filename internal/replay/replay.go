@@ -42,9 +42,12 @@ func (d Divergence) String() string {
 
 // CompareEventStreams compares an expected (golden/recorded) event sequence with
 // a replayed one and returns the FIRST divergence, or nil if they match on the
-// replay-relevant fields (type, seq, and the payload fields the reducer reads).
-// It deliberately ignores non-deterministic/audit-only fields (created_at,
-// worker_id, fencing_token) so a legitimate replay is not falsely flagged.
+// fields that affect the reduced state. It compares event type, seq, and the
+// payload fields the reducer actually reads (scenario id, spec hash, attempt
+// number, desired state, failure reason) — so two streams that reduce to
+// different states are always flagged. It deliberately ignores
+// non-deterministic/audit-only fields (created_at, worker_id, fencing_token)
+// that the reducer never reads, so a legitimate replay is not falsely flagged.
 func CompareEventStreams(expected, actual []domain.Event) *Divergence {
 	n := len(expected)
 	if len(actual) < n {
@@ -58,11 +61,23 @@ func CompareEventStreams(expected, actual []domain.Event) *Divergence {
 		if e.Seq != a.Seq {
 			return &Divergence{Index: i, Field: "seq", Expected: itoa(e.Seq), Actual: itoa(a.Seq)}
 		}
+		// Payload fields the reducer reads (reduce.go): scenario/spec (RunCreated),
+		// attempt number (startAttempt), desired state (pause/resume/cancel), and
+		// failure reason. A difference here reduces to a different State.
+		if e.Payload.ScenarioID != a.Payload.ScenarioID {
+			return &Divergence{Index: i, Field: "payload.scenario_id", Expected: e.Payload.ScenarioID, Actual: a.Payload.ScenarioID}
+		}
+		if e.Payload.SpecHash != a.Payload.SpecHash {
+			return &Divergence{Index: i, Field: "payload.spec_hash", Expected: e.Payload.SpecHash, Actual: a.Payload.SpecHash}
+		}
+		if e.Payload.AttemptNumber != a.Payload.AttemptNumber {
+			return &Divergence{Index: i, Field: "payload.attempt_number", Expected: itoa(e.Payload.AttemptNumber), Actual: itoa(a.Payload.AttemptNumber)}
+		}
+		if e.Payload.Desired != a.Payload.Desired {
+			return &Divergence{Index: i, Field: "payload.desired", Expected: string(e.Payload.Desired), Actual: string(a.Payload.Desired)}
+		}
 		if e.Payload.Reason != a.Payload.Reason {
 			return &Divergence{Index: i, Field: "payload.reason", Expected: e.Payload.Reason, Actual: a.Payload.Reason}
-		}
-		if e.Payload.WorkspaceDigest != a.Payload.WorkspaceDigest {
-			return &Divergence{Index: i, Field: "payload.workspace_digest", Expected: e.Payload.WorkspaceDigest, Actual: a.Payload.WorkspaceDigest}
 		}
 	}
 	// Length mismatch after the common prefix is itself a divergence.
