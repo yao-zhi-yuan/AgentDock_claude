@@ -33,7 +33,7 @@ GO_LDFLAGS := -ldflags=-linkmode=external
         security-test e2e-recorded e2e-replay e2e-chaos e2e-live \
         migrate migrate-down demo-fake demo-eino-recorded demo-recover \
         test-rebuild-state test-chaos-worker-kill chaos-worker-kill demo-takeover \
-        sandbox-security-test compose-up compose-down clean
+        sandbox-security-test demo-sandbox compose-up compose-down clean
 
 # ---------------------------------------------------------------------------
 # Help
@@ -180,7 +180,13 @@ demo-takeover:
 	@go run $(GO_LDFLAGS) ./cmd/agentdock demo takeover
 
 sandbox-security-test:
-	@echo "sandbox-security-test: not implemented in phase 0 (planned: phase 4)"
+	@echo "sandbox-security-test: docker sandbox isolation + policy (phase 4)"
+	@echo "requires a running docker daemon; uses alpine:3.20"
+	@go test $(GO_LDFLAGS) ./internal/policy/... ./internal/tools/...
+	@go test $(GO_LDFLAGS) -tags=integration ./internal/sandbox/...
+
+demo-sandbox:
+	@go run $(GO_LDFLAGS) ./cmd/agentdock demo sandbox
 
 demo-eino-recorded:
 	@echo "demo-eino-recorded: not implemented in phase 0 (planned: phase 5)"
