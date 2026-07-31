@@ -158,3 +158,39 @@ Window 1 → `TestCrashWindow1_BeforeAction`; Windows 2/3/5 →
 No Docker Sandbox / Worktree / Policy (phase 4), no Eino / real model (phase 5).
 `go list -deps` shows no eino/docker imports; the Fake Reasoner is the only
 reasoner used.
+
+## Independent review resolution
+
+An independent read-only review of the phase-3 commit raised one High and several
+Medium/Low findings. Resolution (all changes re-verified green):
+
+- **[High] Control events (Pause/Resume/Cancel) bypass fencing, no cross-process
+  test.** Resolved as an *explicit, tested design boundary* rather than by fencing
+  them. Fencing governs execution writes; control events express operator intent
+  over *desired* state and must not require a worker lease (control-plane /
+  data-plane split). Documented in `docs/architecture.md` §7, and now proven by
+  `TestPGControlEventsCrossProcess`: Pause/Resume/Cancel driven from independent
+  controller instances over one database; a paused run suppresses a worker's
+  progress cross-process; a cancelled run cannot be resurrected.
+- **[Medium] `ErrVersionConflict` treated as fatal.** Fixed: `IsFatalWrite` now
+  returns true only for `ErrFencedOut`. A version conflict is retryable ("the log
+  moved, re-read"), handled by `DriveToSettle` / `RunWithHeartbeat` / chaos loop.
+- **[Medium] Chaos asserted only the final state.** Strengthened: the chaos suite
+  now asserts, per run, that the in-log fencing token never decreases and that
+  each token was written by exactly one worker (single-writer-per-token), in
+  addition to seq contiguity and no-duplicate-action-id.
+- **[Medium] Heartbeat not wired to a run loop.** Added `RunWithHeartbeat`, which
+  renews the lease each cycle and stops on `lease.ErrLost`. Tests:
+  `TestWorkerHeartbeatKeepsLeaseAndCompletes` (a heartbeating worker is never
+  taken over) and `TestWorkerHeartbeatStopsWhenLost`.
+- **[Low] Release `ErrLost` / fenced version-conflict untested.** Added
+  `TestReleaseByNonHolderIsLost` and `TestInMemoryAppendFencedVersionConflict`.
+- **[Low] Receipt / WaitingApproval naming.** Left as documented limitations
+  (already disclosed): the "receipt" is the `(run_id, idempotency_key)` uniqueness,
+  and `WaitingApproval` is modelled but wired in phase 6. Wording unchanged.
+- **[Low] In-memory TryAcquire floor-raise non-atomic vs PG.** Acknowledged: the
+  production path (PostgreSQL) raises the floor inside the acquire transaction and
+  has no window; the in-memory reference is only exercised sequentially with an
+  injected clock. Noted here rather than adding lock-coupling to the reference
+  type.
+

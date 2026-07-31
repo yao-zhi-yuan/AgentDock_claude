@@ -248,6 +248,25 @@ the mechanism that makes takeover safe even though we cannot prevent the old
 worker from *trying*. Full treatment, including "why a lease alone is not enough
 without fencing": **[state-machine.md](state-machine.md#leasing-and-fencing)**.
 
+**Control plane vs execution plane (an intentional boundary).** Fencing governs
+*execution* writes — the lifecycle events a worker emits while driving a run
+(`AttemptStarted`, `ReasoningCompleted`, `VerificationPassed`, …) go through the
+fenced append path under the worker's lease token. *Control* events that express
+operator intent — `Pause`, `Resume`, `Cancel` (modelled as `RunDesiredStateChanged`
+/ `RunCancelled`) — are deliberately **not** fenced: an operator cancelling a run
+must not need to hold some worker's lease. They are written on the idempotent,
+version-checked control path and are authoritative over *desired* state. A worker
+observes desired state on its next reconcile (from the durable log) and stops
+producing side effects when paused/cancelled — so control takes effect across
+processes without a shared clock or memory. This mirrors a control-plane /
+data-plane split (an API server writes desired state; fenced workers reconcile
+observed state). Evidence: `TestPGControlEventsCrossProcess` drives Pause/Resume/
+Cancel from independent controller instances over one database and asserts a
+paused run suppresses a worker's progress cross-process and a cancelled run
+cannot be resurrected. The threat model treats the control path as a trusted
+operator channel, not an attacker surface; a malicious *worker* is fenced on
+execution and has no legitimate reason to emit control events.
+
 ### 8. Crash before / during / after tool execution
 
 Every side-effecting action writes `ActionPlanned` (with a stable `action_id`)

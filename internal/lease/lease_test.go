@@ -174,7 +174,28 @@ func TestFenceCheck(t *testing.T) {
 	}
 }
 
-// CurrentFencingToken tracks the max ever granted, even after the lease is freed.
+// Release by a non-holder (wrong worker or stale token) is rejected with
+// ErrLost and does not drop the real holder's lease.
+func TestReleaseByNonHolderIsLost(t *testing.T) {
+	m := NewMemStore()
+	a, _ := m.Acquire("run", "A", t0, ttl)
+
+	if err := m.Release("run", "B", a.FencingToken); err != ErrLost {
+		t.Fatalf("release by wrong worker: got %v, want ErrLost", err)
+	}
+	if err := m.Release("run", "A", a.FencingToken+99); err != ErrLost {
+		t.Fatalf("release with stale token: got %v, want ErrLost", err)
+	}
+	// The real holder still holds it.
+	if _, err := m.Get("run"); err != nil {
+		t.Fatalf("holder lost lease after a rejected release: %v", err)
+	}
+	// Releasing an unknown run is ErrLost, not a panic.
+	if err := m.Release("nope", "A", 1); err != ErrLost {
+		t.Fatalf("release unknown run: got %v, want ErrLost", err)
+	}
+}
+
 func TestCurrentFencingTokenPersistsAfterRelease(t *testing.T) {
 	m := NewMemStore()
 	a, _ := m.Acquire("run", "A", t0, ttl)

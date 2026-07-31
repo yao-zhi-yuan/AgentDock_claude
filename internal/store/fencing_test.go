@@ -67,8 +67,32 @@ func TestInMemoryAppendFencedStampsWorkerAndToken(t *testing.T) {
 	}
 }
 
-// Equal-token writes are allowed (the live holder writes repeatedly with the
-// same token); the floor does not decrease.
+// A fenced write whose fencing token passes the floor but whose expected version
+// is stale returns ErrVersionConflict (the CAS), writing nothing — the fenced
+// path shares the same version guard as AppendChecked.
+func TestInMemoryAppendFencedVersionConflict(t *testing.T) {
+	ctx := context.Background()
+	s := NewInMemory()
+	_, _ = s.Append(ctx, "run", []domain.Event{created("run")})
+
+	// Current version is 1 (RunCreated). Assert the wrong expected version.
+	before, _ := s.ReadRun(ctx, "run")
+	_, err := s.AppendFenced(ctx, "run", 99 /*wrong*/, 5, "A", []domain.Event{
+		{Type: domain.EventAttemptStarted, IdempotencyKey: "run/a1/StartAttempt"},
+	})
+	if err != ErrVersionConflict {
+		t.Fatalf("stale version fenced write: got %v, want ErrVersionConflict", err)
+	}
+	after, _ := s.ReadRun(ctx, "run")
+	if len(after) != len(before) {
+		t.Fatalf("version-conflict fenced write mutated the log: %d -> %d", len(before), len(after))
+	}
+	// The floor must not have moved on a rejected write.
+	if f, _ := s.FencingFloor(ctx, "run"); f != 0 {
+		t.Fatalf("floor moved on a rejected write: %d, want 0", f)
+	}
+}
+
 func TestInMemoryAppendFencedEqualTokenAllowed(t *testing.T) {
 	ctx := context.Background()
 	s := NewInMemory()

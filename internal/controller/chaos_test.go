@@ -10,6 +10,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"math/rand"
 	"testing"
 	"time"
@@ -96,6 +97,10 @@ func runOneChaos(t *testing.T, rng *rand.Rand, idx int) error {
 				haveLease = false
 				continue
 			}
+			if errors.Is(err, store.ErrVersionConflict) {
+				// Log moved under us; retry under the same lease (not a loss).
+				continue
+			}
 			return err
 		}
 		if !out.Progressed {
@@ -118,9 +123,18 @@ func runOneChaos(t *testing.T, rng *rand.Rand, idx int) error {
 	if final.Status != domain.StateSucceeded {
 		t.Fatalf("chaos run %d did not converge: status=%s", idx, final.Status)
 	}
-	// Assert the log is contiguous and never double-wrote an action id.
+	// Assert the middle invariants, not just the final state (plan §12.4):
+	//   - seq is contiguous 1..N;
+	//   - no action id appears twice (no duplicate side effect);
+	//   - the per-event fencing token never decreases along the log (a stale
+	//     writer could only have appended with an older token — monotonicity in
+	//     the log is direct evidence no stale write landed);
+	//   - lifecycle events are single-writer-per-token: for a given token, all
+	//     lifecycle writes came from exactly one worker id.
 	events, _ := st.ReadRun(ctx, runID)
 	seen := map[string]bool{}
+	var lastTok int64
+	tokenOwner := map[int64]string{}
 	for j, e := range events {
 		if e.Seq != j+1 {
 			t.Fatalf("chaos run %d: non-contiguous seq at %d: %d", idx, j, e.Seq)
@@ -130,6 +144,23 @@ func runOneChaos(t *testing.T, rng *rand.Rand, idx int) error {
 				t.Fatalf("chaos run %d: duplicate action id %q in log", idx, e.IdempotencyKey)
 			}
 			seen[e.IdempotencyKey] = true
+		}
+		// RunCreated is written unfenced (token 0); skip it for the token checks.
+		if e.Type == domain.EventRunCreated {
+			continue
+		}
+		if e.FencingToken < lastTok {
+			t.Fatalf("chaos run %d: fencing token decreased in log at seq %d: %d after %d",
+				idx, e.Seq, e.FencingToken, lastTok)
+		}
+		lastTok = e.FencingToken
+		if owner, ok := tokenOwner[e.FencingToken]; ok {
+			if owner != e.WorkerID {
+				t.Fatalf("chaos run %d: token %d written by two workers (%s and %s)",
+					idx, e.FencingToken, owner, e.WorkerID)
+			}
+		} else {
+			tokenOwner[e.FencingToken] = e.WorkerID
 		}
 	}
 	return nil

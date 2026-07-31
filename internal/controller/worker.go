@@ -157,6 +157,12 @@ func (w *WorkerController) Release(runID string, fencingToken int64) error {
 // produces no more work (terminal/paused) or maxSteps is hit. It is the
 // worker-loop convenience used by the demo and by tests that drive a full run;
 // recovery uses this exact routine. A lease it cannot acquire yields lease.ErrHeld.
+//
+// A version conflict (ErrVersionConflict) is NOT fatal: it means the log moved
+// under us (e.g. an operator wrote a control event, or a benign race), so we
+// simply re-read state and retry the cycle under the same still-valid lease.
+// Only being fenced out (ErrFencedOut) ends the loop, because that means another
+// worker legitimately took the run over.
 func (w *WorkerController) DriveToSettle(ctx context.Context, runID string, maxSteps int) ([]Outcome, error) {
 	lz, err := w.TryAcquire(runID)
 	if err != nil {
@@ -166,6 +172,9 @@ func (w *WorkerController) DriveToSettle(ctx context.Context, runID string, maxS
 	for i := 0; i < maxSteps; i++ {
 		out, err := w.ReconcileOnce(ctx, runID, lz.FencingToken)
 		if err != nil {
+			if errors.Is(err, store.ErrVersionConflict) {
+				continue // log moved; re-read and retry under the same lease
+			}
 			return outcomes, err
 		}
 		if !out.Progressed {
@@ -176,10 +185,54 @@ func (w *WorkerController) DriveToSettle(ctx context.Context, runID string, maxS
 	return outcomes, fmt.Errorf("controller: run %s did not settle within %d steps", runID, maxSteps)
 }
 
+// RunWithHeartbeat drives a run to settle while renewing (heartbeating) the lease
+// every renewInterval of injected-clock time between cycles. This is the loop a
+// long-running worker process uses: it keeps the lease alive so a healthy worker
+// is not spuriously taken over, and it stops immediately if a renew reports
+// lease.ErrLost (it was taken over) — the same reconcile path as recovery.
+//
+// The clock is injected (WithNow), so tests drive heartbeats deterministically
+// without sleeping. A real worker binds WithNow to time.Now and calls this on a
+// ticker; the renew cadence is expressed by advancing that clock.
+func (w *WorkerController) RunWithHeartbeat(ctx context.Context, runID string, maxSteps int, beat func()) ([]Outcome, error) {
+	lz, err := w.TryAcquire(runID)
+	if err != nil {
+		return nil, err
+	}
+	token := lz.FencingToken
+	var outcomes []Outcome
+	for i := 0; i < maxSteps; i++ {
+		// Heartbeat before each cycle: prove we still hold the lease. If we lost
+		// it, stop — another worker legitimately owns the run now.
+		if _, err := w.Renew(runID, token); err != nil {
+			return outcomes, err
+		}
+		out, err := w.ReconcileOnce(ctx, runID, token)
+		if err != nil {
+			if errors.Is(err, store.ErrVersionConflict) {
+				if beat != nil {
+					beat()
+				}
+				continue
+			}
+			return outcomes, err
+		}
+		if !out.Progressed {
+			return outcomes, nil
+		}
+		outcomes = append(outcomes, out)
+		if beat != nil {
+			beat() // hook for tests to advance the clock a sub-TTL tick
+		}
+	}
+	return outcomes, fmt.Errorf("controller: run %s did not settle within %d steps", runID, maxSteps)
+}
+
 // IsFatalWrite reports whether an error from ReconcileOnce means "this worker
-// lost the run" (fenced out or version conflict), as opposed to a transient or
-// logic error. Callers use it to decide whether to drop the run and let another
-// worker take over.
+// lost the run" and must stop. Only ErrFencedOut qualifies: another worker took
+// over, so any further write by this worker is illegitimate. ErrVersionConflict
+// is deliberately excluded — it is a retryable "the log moved, re-read" signal,
+// not a loss of the lease (see DriveToSettle).
 func IsFatalWrite(err error) bool {
-	return errors.Is(err, store.ErrFencedOut) || errors.Is(err, store.ErrVersionConflict)
+	return errors.Is(err, store.ErrFencedOut)
 }

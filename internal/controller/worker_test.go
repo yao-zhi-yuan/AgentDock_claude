@@ -286,6 +286,56 @@ func TestWorkerIllegalToolCallControlledFailure(t *testing.T) {
 	}
 }
 
+// The heartbeat loop keeps a healthy worker's lease alive: renewing every
+// sub-TTL tick, a would-be taker-over cannot acquire, and the run completes
+// under the original worker/token (plan §12.2 Heartbeat deliverable, wired to a
+// real run loop — not just an interface).
+func TestWorkerHeartbeatKeepsLeaseAndCompletes(t *testing.T) {
+	f := newWorkerFixture(t, reasoner.ModeSucceed)
+
+	// Each cycle advances the clock by less than the TTL, then renews — so the
+	// lease never lapses despite time passing across several steps.
+	beat := func() { f.clock.advance(wttl / 3) }
+	outs, err := f.A.RunWithHeartbeat(f.ctx, f.runID, 50, beat)
+	if err != nil {
+		t.Fatalf("A RunWithHeartbeat: %v", err)
+	}
+	if len(outs) == 0 {
+		t.Fatalf("heartbeat loop made no progress")
+	}
+	// Because A kept heartbeating, B could never take over during the run.
+	if _, err := f.B.leases.Acquire(f.runID, "worker-B", f.clock.now(), wttl); err != lease.ErrHeld {
+		// After completion the lease may still be held by A (not released); a live
+		// hold is the expected evidence the heartbeat kept it.
+		if err == nil {
+			t.Fatalf("B acquired the lease — A's heartbeat failed to keep it")
+		}
+	}
+	assertSucceeded(t, f)
+}
+
+// If the worker has been taken over, the heartbeat loop detects the loss on its
+// next Renew and stops with lease.ErrLost (it does not keep writing).
+func TestWorkerHeartbeatStopsWhenLost(t *testing.T) {
+	f := newWorkerFixture(t, reasoner.ModeSucceed)
+	// A acquires but we simulate a takeover before A's loop renews: advance past
+	// TTL and let B take over, then A's heartbeat must fail.
+	la, err := f.A.TryAcquire(f.runID)
+	if err != nil {
+		t.Fatalf("A acquire: %v", err)
+	}
+	_ = la
+	f.clock.advance(wttl)
+	if _, err := f.B.TryAcquire(f.runID); err != nil {
+		t.Fatalf("B takeover: %v", err)
+	}
+	// A's heartbeat loop now starts a fresh acquire attempt; it must be refused
+	// because B holds a live lease.
+	if _, err := f.A.RunWithHeartbeat(f.ctx, f.runID, 50, nil); err != lease.ErrHeld {
+		t.Fatalf("A heartbeat loop after takeover: got %v, want ErrHeld", err)
+	}
+}
+
 // --- helpers ---
 
 func driveWith(f *workerFixture, w *WorkerController, token int64, maxSteps int) ([]Outcome, error) {

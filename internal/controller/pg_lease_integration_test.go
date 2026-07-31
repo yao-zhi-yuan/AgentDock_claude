@@ -146,3 +146,105 @@ func TestPGFencingTokenMonotonic(t *testing.T) {
 		clk.advance(ttl) // expire so the next iteration takes over
 	}
 }
+
+// TestPGControlEventsCrossProcess proves the operator-authority control plane
+// (plan §12.2 "Pause/Resume/Cancel take effect across processes"). Control events
+// are written by a control-plane Controller, NOT by a fenced worker: an operator
+// pausing or cancelling a run must not need to hold a worker's lease token. The
+// boundary (documented in docs/architecture.md) is: workers are fenced on
+// *execution*; the operator is authoritative on *desired* state.
+//
+// This test uses TWO independent Controller instances over the same database
+// (simulating two processes / a restart with no shared memory) and asserts:
+//   - a Pause written by controller #1 is observed by controller #2;
+//   - while paused, a worker in yet another instance makes NO progress
+//     (cross-process pause suppression);
+//   - a Resume written by #2 lets a worker continue;
+//   - a Cancel written by #1 is a durable terminal observed everywhere.
+func TestPGControlEventsCrossProcess(t *testing.T) {
+	ctx := context.Background()
+	st := pgStore(t)
+	leases := lease.NewPgStore(st.Pool())
+	ttl := 30 * time.Second
+	clk := &fakeClock{t: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
+
+	// --- Pause/Resume across processes ---
+	runID := uniqueRun(t)
+	ctl1 := New(st, reasoner.NewFake()) // "process 1" (operator/control plane)
+	if _, err := ctl1.CreateRun(ctx, runID, "demo", "hash"); err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	// A worker in "process W" starts the run (one step -> Reasoning).
+	wk := NewWorker(st, New(st, reasoner.NewFake()), leases, "W", ttl, WithNow(clk.now))
+	lz, err := wk.TryAcquire(runID)
+	if err != nil {
+		t.Fatalf("worker acquire: %v", err)
+	}
+	if _, err := wk.ReconcileOnce(ctx, runID, lz.FencingToken); err != nil {
+		t.Fatalf("worker first step: %v", err)
+	}
+
+	// Operator (process 1) pauses.
+	if _, err := ctl1.Pause(ctx, runID); err != nil {
+		t.Fatalf("ctl1 Pause: %v", err)
+	}
+	// A fresh controller (process 2) — no shared memory — observes Paused.
+	ctl2 := New(st, reasoner.NewFake())
+	st2, err := ctl2.State(ctx, runID)
+	if err != nil {
+		t.Fatalf("ctl2 State: %v", err)
+	}
+	if st2.Status != domain.StatePaused {
+		t.Fatalf("ctl2 observed status=%s, want Paused (pause not cross-process)", st2.Status)
+	}
+	// While paused, the worker makes NO progress across processes.
+	out, err := wk.ReconcileOnce(ctx, runID, lz.FencingToken)
+	if err != nil {
+		t.Fatalf("worker reconcile while paused: %v", err)
+	}
+	if out.Progressed {
+		t.Fatalf("worker progressed while paused (cross-process pause not honored)")
+	}
+	// Operator (process 2) resumes; worker then drives to success.
+	if _, err := ctl2.Resume(ctx, runID); err != nil {
+		t.Fatalf("ctl2 Resume: %v", err)
+	}
+	for i := 0; i < 50; i++ {
+		o, err := wk.ReconcileOnce(ctx, runID, lz.FencingToken)
+		if err != nil {
+			t.Fatalf("worker after resume: %v", err)
+		}
+		if !o.Progressed {
+			break
+		}
+	}
+	if final, _ := ctl1.State(ctx, runID); final.Status != domain.StateSucceeded {
+		t.Fatalf("after resume final=%s, want Succeeded", final.Status)
+	}
+
+	// --- Cancel across processes is a durable terminal ---
+	runID2 := uniqueRun(t)
+	if _, err := ctl1.CreateRun(ctx, runID2, "demo", "hash"); err != nil {
+		t.Fatalf("CreateRun2: %v", err)
+	}
+	if _, err := ctl1.Cancel(ctx, runID2); err != nil {
+		t.Fatalf("ctl1 Cancel: %v", err)
+	}
+	ctl3 := New(st, reasoner.NewFake()) // another fresh process
+	if s, _ := ctl3.State(ctx, runID2); s.Status != domain.StateCancelled {
+		t.Fatalf("ctl3 observed status=%s, want Cancelled (cancel not cross-process)", s.Status)
+	}
+	// A worker cannot resurrect a cancelled run: no work is produced.
+	wk2 := NewWorker(st, New(st, reasoner.NewFake()), leases, "W2", ttl, WithNow(clk.now))
+	lz2, err := wk2.TryAcquire(runID2)
+	if err != nil {
+		t.Fatalf("worker acquire cancelled: %v", err)
+	}
+	o2, err := wk2.ReconcileOnce(ctx, runID2, lz2.FencingToken)
+	if err != nil {
+		t.Fatalf("worker reconcile cancelled: %v", err)
+	}
+	if o2.Progressed {
+		t.Fatalf("worker progressed on a cancelled run")
+	}
+}
