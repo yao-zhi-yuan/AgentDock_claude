@@ -39,5 +39,6 @@ func newRootCmd() *cobra.Command {
 
 	root.AddCommand(newRunCmd())
 	root.AddCommand(newDemoCmd())
+	root.AddCommand(newE2ECmd())
 	return root
 }

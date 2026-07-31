@@ -192,7 +192,7 @@ demo-eino-recorded:
 	@go run $(GO_LDFLAGS) ./cmd/agentdock demo eino-recorded
 
 e2e-recorded:
-	@echo "e2e-recorded: not implemented in phase 0 (planned: phase 6)"
+	@go run $(GO_LDFLAGS) ./cmd/agentdock e2e recorded
 
 e2e-chaos:
 	@echo "e2e-chaos: not implemented in phase 0 (planned: phase 7)"
