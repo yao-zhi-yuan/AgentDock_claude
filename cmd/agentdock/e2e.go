@@ -38,6 +38,8 @@ func newE2ERecordedCmd() *cobra.Command {
 func newE2ECmd() *cobra.Command {
 	e2e := &cobra.Command{Use: "e2e", Short: "End-to-end recorded scenarios"}
 	e2e.AddCommand(newE2ERecordedCmd())
+	e2e.AddCommand(newE2EChaosCmd())
+	e2e.AddCommand(newE2EReplayCmd())
 	return e2e
 }
 

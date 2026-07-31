@@ -195,10 +195,10 @@ e2e-recorded:
 	@go run $(GO_LDFLAGS) ./cmd/agentdock e2e recorded
 
 e2e-chaos:
-	@echo "e2e-chaos: not implemented in phase 0 (planned: phase 7)"
+	@go run $(GO_LDFLAGS) ./cmd/agentdock e2e chaos
 
 e2e-replay:
-	@echo "e2e-replay: not implemented in phase 0 (planned: phase 7)"
+	@go run $(GO_LDFLAGS) ./cmd/agentdock e2e replay
 
 security-test:
 	@echo "security-test: not implemented in phase 0 (planned: phase 8)"
